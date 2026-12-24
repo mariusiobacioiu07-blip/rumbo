@@ -534,6 +534,39 @@ async function mockNetwork(page, seen, down = false) {
       await sv.close();
     }
 
+    // App instalada: en iPhone el enlace va a Google Maps; en Android queda el enlace web.
+    {
+      const app = await browser.newContext({ ...iphone, locale: 'es-ES', serviceWorkers: 'block' });
+      await app.addInitScript(() => {
+        Object.defineProperty(navigator, 'standalone', { get: () => true });
+        window.went = [];
+        window.navigation.addEventListener('navigate', (e) => {
+          if (!e.hashChange && !e.destination.url.startsWith(location.origin)) (e.preventDefault(), window.went.push(e.destination.url));
+        });
+      });
+      const p7 = await app.newPage();
+      await p7.route(/openfreemap|cartociudad|project-osrm/, (r) => r.abort());
+      await app.route(/google\.com\/maps/, (r) => r.fulfill({ body: 'maps', contentType: 'text/html' }));
+      await p7.goto(BASE);
+      await p7.locator('[data-pdf]').setInputFiles(pdf);
+      await p7.locator('[data-stops] li[data-id]').nth(4).waitFor();
+      const link = p7.locator('[data-open] a');
+      const href = await link.getAttribute('href');
+      const popup = app.waitForEvent('page', { timeout: 2000 }).catch(() => null);
+      await link.click();
+      if (ANDROID) {
+        assert.ok(await popup, 'en Android se abre el enlace web');
+        assert.deepEqual(await p7.evaluate(() => window.went), []);
+        step('Android: el enlace de Maps no cambia');
+      } else {
+        assert.equal(await popup, null);
+        assert.deepEqual(await p7.evaluate(() => window.went), [href.replace('https://', 'comgooglemapsurl://')]);
+        await p7.locator('text=¿No se abre Google Maps?').waitFor();
+        step('iPhone instalado: el enlace va a la app de Google Maps, con alternativa');
+      }
+      await app.close();
+    }
+
     // Sin conexión y con los servicios caídos: importar, ordenar y enlazar.
     const offline = await browser.newContext({ ...iphone, locale: 'es-ES' });
     const p2 = await offline.newPage();

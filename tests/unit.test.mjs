@@ -304,3 +304,9 @@ test('el manifest recibe PDF compartidos y el service worker atiende esa direcci
   const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
   assert.ok(sw.includes("endsWith('/share-target')") && t.action.endsWith('share-target'));
 });
+
+test('iPhone: el enlace para la app de Google Maps conserva origen, destino y paradas', async () => {
+  const { mapsAppUrl } = await import('../js/maps.js');
+  const url = 'https://www.google.com/maps/dir/?api=1&origin=1,2&destination=C&waypoints=A%7CB';
+  assert.equal(mapsAppUrl(url), 'comgooglemapsurl://www.google.com/maps/dir/?api=1&origin=1,2&destination=C&waypoints=A%7CB');
+});

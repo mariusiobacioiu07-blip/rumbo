@@ -147,3 +147,6 @@ export function parseLocation(input) {
   }
   return { error: 'No encuentro coordenadas ahí. Ejemplo: 37.2830, -5.9300' };
 }
+
+/** iPhone: el mismo enlace, pero directo a la app de Google Maps (esquema documentado por Google). */
+export const mapsAppUrl = (url) => url.replace(/^https:\/\//, 'comgooglemapsurl://');

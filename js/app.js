@@ -2,7 +2,7 @@ import * as db from './db.js';
 import { esc, norm } from './text.js';
 import { parsePdf, resolveTown, provinceOf, parsePhones } from './parser.js';
 import { createRoute, mergeStore, newId, whatsappNumber, intlPhone, formatPhone, makeBackup, readBackup } from './model.js';
-import { routeLegs, legRange, linkMessage, listMessage, whatsappUrl, placeUrl, parseLocation, coords, streetViewUrl, streetViewEmbedUrl } from './maps.js';
+import { routeLegs, legRange, linkMessage, listMessage, whatsappUrl, placeUrl, parseLocation, coords, streetViewUrl, streetViewEmbedUrl, mapsAppUrl } from './maps.js';
 import { letter, legColor, pdfFromText } from './layout.js';
 import { APP_VERSION } from './version.js';
 import { geocodeAddress, nearestRoad, searchPlaces, placeCoords, suggestOrder } from './geo.js';
@@ -1228,6 +1228,18 @@ function render() {
   return homeScreen();
 }
 
+// Una app instalada en el iPhone abre los enlaces de Maps en un navegador interno, no en Google Maps.
+function openInMapsApp(e) {
+  const link = e.target.closest?.('a[href^="https://www.google.com/maps/dir/"]');
+  if (!link || OS !== 'ios' || !installed()) return;
+  e.preventDefault();
+  location.href = mapsAppUrl(link.href);
+  // Si no pasa nada (no está instalada), queda el navegador.
+  setTimeout(() => {
+    if (!document.hidden) toast('¿No se abre Google Maps?', { label: 'Abrir en el navegador', run: () => window.open(link.href, '_blank', 'noopener') });
+  }, 1500);
+}
+
 async function start() {
   try {
     const [stores, routes, settings] = await Promise.all([db.getAll('stores'), db.getAll('routes'), db.getKv('settings')]);
@@ -1237,6 +1249,7 @@ async function start() {
     return;
   }
   window.addEventListener('hashchange', render);
+  document.addEventListener('click', openInMapsApp);
   render();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   await receiveShared();
