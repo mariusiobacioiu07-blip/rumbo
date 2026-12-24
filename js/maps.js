@@ -106,9 +106,14 @@ export const listMessage = (route, stores) => `Ruta ${dateLabel(route.createdAt)
 /** Street View gratuito (sin clave): abre Google Maps en ese punto. */
 export const streetViewUrl = (p) => `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${encodeURIComponent(coords(p))}`;
 
-/** Street View dentro de la app: Maps Embed API, con la clave propia del usuario. */
+/**
+ * Street View dentro de la app. Con clave usa la Maps Embed API (oficial); sin ella,
+ * la vista insertada de Google sin clave: gratuita, pero no documentada por Google.
+ */
 export const streetViewEmbedUrl = (p, key) =>
-  `https://www.google.com/maps/embed/v1/streetview?key=${encodeURIComponent(key)}&location=${encodeURIComponent(coords(p))}`;
+  key
+    ? `https://www.google.com/maps/embed/v1/streetview?key=${encodeURIComponent(key)}&location=${encodeURIComponent(coords(p))}`
+    : `https://www.google.com/maps?q=&layer=c&cbll=${coords(p)}&cbp=11,0,0,0,0&output=svembed`;
 
 export const whatsappUrl = (text, phone) =>
   `https://wa.me/${phone ?? ''}?text=${encodeURIComponent(text)}`;

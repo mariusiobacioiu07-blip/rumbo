@@ -901,10 +901,12 @@ function storeScreen(store, route) {
     }
     const approx = precision(store).approx ? '<p class="muted">Posición aproximada: guarda la descarga para afinar.</p>' : '';
     const key = state.settings.googleKey;
-    box.innerHTML = `${key ? '<button class="btn secondary" data-embed>Ver Street View aquí</button>' : ''}<a class="btn secondary" target="_blank" rel="noopener noreferrer" href="${esc(streetViewUrl(point))}">Abrir Street View</a>${approx}`;
-    $('[data-embed]')?.addEventListener('click', () => {
-      box.innerHTML = `<iframe class="street" title="Street View" allowfullscreen referrerpolicy="origin" src="${esc(streetViewEmbedUrl(point, key))}"></iframe><a class="btn link" target="_blank" rel="noopener noreferrer" href="${esc(streetViewUrl(point))}">Abrir en Google Maps</a>`;
-    });
+    box.innerHTML = `<button class="btn secondary" data-embed>Ver Street View aquí</button><a class="btn link" target="_blank" rel="noopener noreferrer" href="${esc(streetViewUrl(point))}">Abrir en Google Maps</a>${approx}`;
+    // Solo al tocar: hasta entonces no se envía nada a Google ni se gastan datos.
+    $('[data-embed]').onclick = () => {
+      if (!navigator.onLine) return toast('Sin conexión: Street View necesita internet.');
+      box.innerHTML = `<iframe class="street" title="Street View" allow="accelerometer; gyroscope; fullscreen" allowfullscreen referrerpolicy="origin" src="${esc(streetViewEmbedUrl(point, key))}"></iframe><a class="btn link" target="_blank" rel="noopener noreferrer" href="${esc(streetViewUrl(point))}">¿No se ve? Abrir en Google Maps</a>${approx}`;
+    };
   };
   streetView();
   let timer;
@@ -1083,9 +1085,9 @@ function settingsScreen() {
     <label class="card pad switch-row"><span>Modo compatible<small>4 paradas por tramo en lugar de 9</small></span><input type="checkbox" role="switch" data-compat ${state.settings.compat ? 'checked' : ''}></label>
     <h3>WhatsApp → Rumbo</h3>
     <button class="btn secondary" data-help>Cómo crear el atajo</button>
-    <h3>Street View dentro de la ficha</h3>
+    <h3>Clave de Street View</h3>
     <input class="card pad wide" placeholder="Clave de Google (opcional)" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(state.settings.googleKey ?? '')}" data-key>
-    <p class="muted">Sin clave, «Abrir Street View» funciona igual y es gratis.</p>
+    <p class="muted">No hace falta. Sin clave se usa la vista gratuita de Google; si algún día deja de funcionar, puedes poner una clave aquí.</p>
     <h3>Copia de seguridad</h3>
     <p class="muted">Incluye teléfonos, ubicaciones, fotos y notas. Guárdala en un sitio privado.</p>
     <button class="btn secondary" data-export>Exportar copia</button>

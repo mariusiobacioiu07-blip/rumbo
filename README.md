@@ -37,9 +37,10 @@ El PDF no sale del teléfono ni viaja en ninguna dirección web. Alternativa sin
 
 ## Street View
 
-«Abrir Street View» es un enlace gratuito, sin clave. Para verlo dentro de la ficha hace falta una clave de Google
-**Maps Embed API**: Google no cobra ese uso, pero exige una cuenta de facturación con tarjeta. Si la creas, limita la
-clave a la Maps Embed API y a la dirección web de tu app, y pégala en ⚙. No la escribas en este repositorio.
+En cada ficha, «Ver Street View aquí» muestra la calle en 360° dentro de la app, gratis y sin clave ni tarjeta.
+Usa la vista insertada de Google sin clave, que Google **no documenta**: puede dejar de funcionar sin aviso.
+Si ocurre, queda el enlace «Abrir en Google Maps». La alternativa oficial es una clave de la Maps Embed API
+(sin coste por ese uso, pero exige cuenta de facturación con tarjeta); se pega en ⚙, nunca en este repositorio.
 
 ## Privacidad
 

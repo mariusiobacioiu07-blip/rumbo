@@ -270,21 +270,24 @@ async function mockNetwork(page, seen, down = false) {
     await page.locator('[data-location]').click();
     await page.locator('[data-coords] input').fill('38.5, -3.5');
     await page.locator('[data-coords] button').click();
-    const street = page.getByRole('link', { name: 'Abrir Street View' });
-    await street.waitFor();
+    const street = page.getByRole('link', { name: 'Abrir en Google Maps' }).last();
+    await page.locator('[data-embed]').waitFor();
     assert.ok((await street.getAttribute('href')).includes('map_action=pano&viewpoint=38.500000%2C-3.500000'));
-    assert.equal(await page.locator('[data-embed]').count(), 0);
+    await page.route(/google\.com\/maps/, (r) => r.fulfill({ body: '<p>street</p>', contentType: 'text/html' }));
+    const ficha = page.url();
+    await page.locator('[data-embed]').click();
+    assert.equal(await page.locator('iframe.street').getAttribute('src'), 'https://www.google.com/maps?q=&layer=c&cbll=38.500000,-3.500000&cbp=11,0,0,0,0&output=svembed');
+    await page.frameLocator('iframe.street').locator('text=street').waitFor();
     await page.goto(`${BASE}#/ajustes`);
     await page.locator('[data-key]').fill('CLAVE-DE-PRUEBA');
     await page.locator('[data-key]').blur();
-    await page.route(/google\.com\/maps\/embed/, (r) => r.fulfill({ body: '<p>street</p>', contentType: 'text/html' }));
-    await page.goBack();
+    await page.goto(ficha);
     await page.locator('[data-embed]').click();
     assert.ok((await page.locator('iframe.street').getAttribute('src')).includes('key=CLAVE-DE-PRUEBA&location=38.500000%2C-3.500000'));
     assert.equal(await page.locator('[data-level=hard]').getAttribute('aria-pressed'), 'true');
     await page.evaluate(() => scrollTo(0, 0));
     await shot('5-ficha-nueva');
-    step('ficha: dificultad, notas y Street View con y sin clave');
+    step('ficha: dificultad, notas y Street View dentro de la app, con y sin clave');
 
     await page.goto(`${BASE}#/`);
     const b64 = buildPdf().toString('base64');
@@ -366,10 +369,11 @@ async function mockNetwork(page, seen, down = false) {
       await p4.locator('textarea').blur();
       await p4.evaluate(() => navigator.serviceWorker.ready);
       await p4.goto('http://localhost:4192/#/ajustes');
-      await p4.locator('text=Versión 3').waitFor();
+      const version = fs.readFileSync(path.join(dir, 'js/version.js'), 'utf8').match(/'(\d+)'/)[1];
+      await p4.locator('p.card', { hasText: `Versión ${version}` }).waitFor();
       await p4.locator('[data-update]').click();
       await p4.locator('text=Ya tienes la última versión.').waitFor();
-      for (const [file, from, to] of [['js/version.js', "'3'", "'99'"], ['sw.js', 'rumbo-3', 'rumbo-99']])
+      for (const [file, from, to] of [['js/version.js', `'${version}'`, "'99'"], ['sw.js', `rumbo-${version}`, 'rumbo-99']])
         fs.writeFileSync(path.join(dir, file), fs.readFileSync(path.join(dir, file), 'utf8').replace(from, to));
       await p4.locator('[data-update]').click();
       await p4.locator('p.card', { hasText: 'Versión 99' }).waitFor({ timeout: 30000 });

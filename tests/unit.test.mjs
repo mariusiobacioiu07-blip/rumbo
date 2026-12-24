@@ -249,3 +249,10 @@ test('la versión que muestra la app es la que publica sw.js', async () => {
   assert.ok(sw.includes(`const VERSION = 'rumbo-${APP_VERSION}';`));
   assert.ok(sw.includes("'js/version.js'"));
 });
+
+test('Street View dentro de la app: sin clave, vista gratuita; con clave, la oficial', async () => {
+  const { streetViewEmbedUrl } = await import('../js/maps.js');
+  const p = { lat: 37.418414, lng: -6.151991 };
+  assert.equal(streetViewEmbedUrl(p), 'https://www.google.com/maps?q=&layer=c&cbll=37.418414,-6.151991&cbp=11,0,0,0,0&output=svembed');
+  assert.ok(streetViewEmbedUrl(p, 'K').startsWith('https://www.google.com/maps/embed/v1/streetview?key=K&'));
+});
