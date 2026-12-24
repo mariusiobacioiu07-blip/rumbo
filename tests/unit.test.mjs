@@ -315,3 +315,17 @@ test('una parada buscada por dirección va a su punto también en modo Pueblos',
   const home = { town: 'Dos Hermanas', province: 'Sevilla', address: 'Calle X', cp: '41703', location: { lat: 37.2, lng: -5.9 }, direct: true };
   for (const mode of ['towns', 'auto', 'addresses']) assert.equal(mapPoints([home], mode)[0].q, '37.200000,-5.900000', mode);
 });
+
+test('vuelta al almacén: 8 paradas en un enlace con vuelta, 9 sin ella, 10 u 11 en dos con vuelta', async () => {
+  const { autoReturn, routeLegs } = await import('../js/maps.js');
+  const start = { lat: 37.2, lng: -5.9 };
+  for (const [n, legs, back] of [[1, 1, true], [8, 1, true], [9, 1, false], [10, 2, true], [11, 2, true]]) {
+    const stores = Array.from({ length: n }, (_, i) => ({ town: `Pueblo ${i}`, province: 'Sevilla', address: 'x', cp: '41000' }));
+    const returnToStart = autoReturn(stores, 'towns');
+    const out = routeLegs({ stores, mode: 'towns', start, returnToStart });
+    assert.equal(returnToStart, back, `${n}`);
+    assert.equal(out.length, legs, `${n}`);
+    assert.equal(out.at(-1).back, back, `${n}`);
+    if (legs === 2) assert.equal(out[1].origin, out[0].stops.at(-1));
+  }
+});

@@ -63,6 +63,9 @@ dejar de funcionar; queda «Abrir en Google Maps».
 «Añadir parada» busca entre tus tiendas o por dirección (también coordenadas o un punto del mapa). Una parada buscada
 por dirección va a ese punto en cualquier modo. **Volver al almacén (última parada)** lo pone al final de la ruta.
 
+La vuelta al almacén es automática: se añade siempre, salvo cuando son justo 9 paradas (caben en un enlace y la vuelta
+abriría un segundo tramo). Si la activas o la quitas tú en una ruta, se respeta.
+
 ## Privacidad
 
 El PDF se lee en el propio teléfono y solo se extrae la cabecera de cada tienda. Para el mapa y el orden se

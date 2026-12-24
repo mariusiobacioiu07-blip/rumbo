@@ -590,20 +590,26 @@ async function mockNetwork(page, seen, down = false) {
       await p8.locator('[data-places] [data-i]').click();
       await p8.locator('[data-stops] li[data-id]').nth(5).waitFor();
       const dest = async () => new URL(await p8.locator('[data-open] a').getAttribute('href')).searchParams.get('destination');
-      assert.equal(await dest(), '39.100000,-3.000000');
+      // La vuelta es automática: 6 paradas y el almacén al final.
+      await p8.locator('.home-stop').waitFor();
+      assert.equal(await dest(), '39.900000,-4.800000');
       assert.ok((await p8.locator('[data-stops] li').nth(5).textContent()).includes('CALLE NAVE 4'));
+      assert.equal(await p8.locator('[data-return]').isChecked(), true);
+      if (process.env.SHOTS) await p8.locator('.home-stop').scrollIntoViewIfNeeded(), await p8.screenshot({ path: `${process.env.SHOTS}/11-volver.png` });
+      // Quitada a mano, se respeta y se puede volver a poner.
+      await p8.locator('[data-no-home]').click();
+      assert.equal(await dest(), '39.100000,-3.000000');
+      await p8.reload();
+      await p8.locator('[data-stops] li[data-id]').nth(5).waitFor();
+      assert.equal(await p8.locator('[data-return]').isChecked(), false);
       await p8.locator('[data-add]').click();
+      if (process.env.SHOTS) await p8.screenshot({ path: `${process.env.SHOTS}/12-anadir.png` });
       await p8.locator('[data-back-home]').click();
       await p8.locator('.home-stop').waitFor();
       assert.equal(await dest(), '39.900000,-4.800000');
-      assert.equal(await p8.locator('[data-return]').isChecked(), true);
-      if (process.env.SHOTS) await p8.locator('.home-stop').scrollIntoViewIfNeeded(), await p8.screenshot({ path: `${process.env.SHOTS}/11-volver.png` });
       await p8.locator('[data-add]').click();
       assert.equal(await p8.locator('[data-back-home]').count(), 0);
-      if (process.env.SHOTS) await p8.screenshot({ path: `${process.env.SHOTS}/12-anadir.png` });
       await p8.locator('.sheet [data-close]').click();
-      await p8.locator('[data-no-home]').click();
-      assert.equal(await dest(), '39.100000,-3.000000');
       step('añadir parada por dirección y volver al almacén');
       await ctx.close();
     }

@@ -58,6 +58,12 @@ export const MAX_URL = 2048;
  * Divide la ruta en tramos; cada uno empieza donde acabó el anterior.
  * stops: destinos del enlace; idx: paradas de la lista que cubre el tramo.
  */
+/**
+ * El enlace admite 9 paradas después de la salida. Se vuelve al almacén salvo que las paradas
+ * llenen justo un enlace: entonces la vuelta obligaría a abrir un segundo tramo solo para ella.
+ */
+export const autoReturn = (stores, mode) => mapPoints(stores, mode).length !== MAX_PER_LEG;
+
 export function routeLegs({ stores, mode, start, returnToStart, compat }) {
   const points = mapPoints(stores, mode);
   if (!points.length) return [];

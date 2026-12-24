@@ -2,7 +2,7 @@ import * as db from './db.js';
 import { esc, norm } from './text.js';
 import { parsePdf, resolveTown, provinceOf, parsePhones } from './parser.js';
 import { createRoute, mergeStore, newId, whatsappNumber, intlPhone, formatPhone, makeBackup, readBackup } from './model.js';
-import { routeLegs, legRange, linkMessage, listMessage, whatsappUrl, placeUrl, parseLocation, coords, streetViewUrl, streetViewEmbedUrl, mapsAppUrl } from './maps.js';
+import { routeLegs, legRange, linkMessage, listMessage, whatsappUrl, placeUrl, parseLocation, coords, streetViewUrl, streetViewEmbedUrl, mapsAppUrl, autoReturn } from './maps.js';
 import { letter, legColor, pdfFromText } from './layout.js';
 import { APP_VERSION } from './version.js';
 import { geocodeAddress, nearestRoad, searchPlaces, placeCoords, suggestOrder } from './geo.js';
@@ -66,8 +66,12 @@ function precision(s) {
   return { approx: true, text: 'Aproximada: centro del pueblo' };
 }
 
-const legsOf = (route, stores = routeStores(route)) =>
-  routeLegs({ stores, mode: route.mode, start: state.settings.warehouse, returnToStart: route.returnToStart, compat: state.settings.compat });
+const legsOf = (route, stores = routeStores(route)) => {
+  // La vuelta es automática hasta que tú la cambias en esa ruta.
+  if (!route.returnManual) route.returnToStart = autoReturn(stores, route.mode);
+  return routeLegs({ stores, mode: route.mode, start: state.settings.warehouse, returnToStart: route.returnToStart, compat: state.settings.compat });
+};
+const setReturn = (route, on) => ((route.returnManual = true), (route.returnToStart = on));
 
 const legIndex = (legs, stop) => Math.max(0, legs.findIndex((l) => l.idx.includes(stop)));
 
@@ -575,6 +579,7 @@ function routeScreen(route) {
 
   const draw = () => {
     const stores = routeStores(route);
+    legsOf(route, stores);
     $('[data-count]').textContent = plural(stores.length);
     app.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === route.mode));
     $('[data-return]').checked = route.returnToStart;
@@ -583,7 +588,7 @@ function routeScreen(route) {
         ? `<div class="card home-stop">${icon.pin()}<span><strong>Almacén</strong><small>Última parada</small></span><button class="link" data-no-home>Quitar</button></div>`
         : '';
     $('[data-no-home]')?.addEventListener('click', () => {
-      route.returnToStart = false;
+      setReturn(route, false);
       commit().then(refreshMap);
     });
 
@@ -654,7 +659,7 @@ function routeScreen(route) {
   });
 
   app.querySelectorAll('[data-mode]').forEach((b) => (b.onclick = () => ((route.mode = b.dataset.mode), commit())));
-  $('[data-return]').onchange = (e) => ((route.returnToStart = e.target.checked), commit().then(refreshMap));
+  $('[data-return]').onchange = (e) => (setReturn(route, e.target.checked), commit().then(refreshMap));
   $('[data-reverse]').onclick = () => (route.stops.reverse(), commit().then(refreshMap));
   $('[data-list]').onclick = () => shareText(listMessage(route, routeStores(route)));
   $('[data-add]').onclick = () => addStopSheet(route, () => commit().then(refreshMap));
@@ -816,7 +821,7 @@ function addStopSheet(route, done) {
     <button class="btn secondary" data-new>${icon.plus()} Tienda nueva</button>`,
     (w, close) => {
       $('[data-back-home]', w)?.addEventListener('click', () => {
-        route.returnToStart = true;
+        setReturn(route, true);
         close();
         done();
       });
