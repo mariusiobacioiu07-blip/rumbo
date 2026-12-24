@@ -260,3 +260,8 @@ input[role=switch]:checked::after { transform: translateX(19px); }
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
 .store textarea.notes { margin-bottom: 14px; }
+/* Cada sistema: sin resaltado al tocar en Android ni rebote que recargue la página. */
+html { -webkit-tap-highlight-color: transparent; overscroll-behavior-y: contain; }
+.warn { margin: 8px 0; padding: 10px 12px; border-radius: 12px; background: #fff4e0; color: #8a5200; font-weight: 600; }
+[data-street] .segmented { grid-template-columns: 1fr 1fr; }
+[data-street] > p { margin: 8px 4px; }

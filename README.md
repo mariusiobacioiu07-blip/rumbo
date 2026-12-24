@@ -35,12 +35,28 @@ El iPhone no permite que una app web aparezca en el menú «Compartir», así qu
 Cada noche: abre el PDF en WhatsApp → Compartir → «PDF a Rumbo» → abre Rumbo → «Pegar PDF de WhatsApp» → «Pegar».
 El PDF no sale del teléfono ni viaja en ninguna dirección web. Alternativa sin atajo: guardar el PDF en Archivos y usar «Importar PDF».
 
+## Instalar y compartir en Android
+
+1. Abre la app en **Chrome** → **⋮** → **Instalar aplicación**.
+2. En WhatsApp, abre el PDF → **Compartir** → **Rumbo**. La ruta se abre sola.
+
+El service worker recibe el archivo en el propio teléfono; no se envía a Vercel. El mismo archivo no crea dos rutas.
+Recibir archivos compartidos **no existe en iPhone**: allí se usa el atajo.
+
 ## Street View
 
-En cada ficha, «Ver Street View aquí» muestra la calle en 360° dentro de la app, gratis y sin clave ni tarjeta.
-Usa la vista insertada de Google sin clave, que Google **no documenta**: puede dejar de funcionar sin aviso.
-Si ocurre, queda el enlace «Abrir en Google Maps». La alternativa oficial es una clave de la Maps Embed API
-(sin coste por ese uso, pero exige cuenta de facturación con tarjeta); se pega en ⚙, nunca en este repositorio.
+«Ver Street View aquí» muestra la calle en 360° dentro de la app, gratis y sin clave. Usa la ubicación, en este orden:
+
+1. El punto de descarga que guardaste (GPS o mapa).
+2. La dirección que corregiste en la ficha.
+3. La dirección completa del PDF.
+
+Las direcciones solo valen si aparece **ese número en esa calle** (CartoCiudad). Si no, la app lo dice y no muestra nada:
+corrige la dirección o marca el punto. El modo de ruta («Pueblos», «Direcc.», «Auto») no influye.
+
+Sin clave, Google no informa de qué foto elige ni a qué distancia: comprueba la calle y el número que muestra. Rumbo solo
+avisa si el punto está a más de 40 m de la calle más próxima. La vista sin clave **no está documentada** por Google y puede
+dejar de funcionar; queda «Abrir en Google Maps».
 
 ## Privacidad
 
@@ -56,7 +72,7 @@ Sin compilación: son archivos estáticos.
 ```sh
 npm start       # sirve en http://localhost:4173
 npm test        # lógica: lectura del PDF, memoria, enlaces, orden, copias
-npm run e2e     # recorrido en navegador (requiere Playwright instalado)
+npm run e2e     # recorrido como iPhone (requiere Playwright); DEVICE='Pixel 7' para Android. Solo Chromium
 ```
 
 Se publica en Vercel desde `main`. Al publicar cambios, sube `VERSION` en `sw.js` y `APP_VERSION` en `js/version.js`

@@ -1,6 +1,6 @@
 // Consultas geográficas. Solo salen calle, código postal, pueblo o coordenadas:
 // nunca nombres, teléfonos ni documentos.
-import { norm, similarity } from './text.js';
+import { norm, tokens, similarity } from './text.js';
 
 const CARTO = 'https://www.cartociudad.es/geocoder/api/geocoder';
 const OSRM = 'https://router.project-osrm.org';
@@ -25,6 +25,7 @@ export async function searchPlaces(query, fetchFn) {
     id: r.id,
     type: r.type,
     portal: r.portalNumber,
+    ext: String(r.extension ?? '').trim(),
     lat: r.lat,
     lng: r.lng,
     cp: String(r.postalCode ?? ''),
@@ -41,17 +42,65 @@ export async function placeCoords(r, fetchFn) {
   return geomPoint(d.geom);
 }
 
-/** Calle de una tienda. Solo acepta resultados de su mismo código postal o pueblo. */
+/** Separa calle y número de portal. Un km, una nave o «s/n» no son un número de portal. */
+export function splitAddress(address) {
+  const clean = String(address ?? '')
+    .replace(/\bs\s*\/\s*n\b\.?/gi, ' ')
+    .replace(/(^|[\s,])n(?:[ºª°]|o\.|úm(?:ero)?\.?|um\.)\s*(?=\d)/gi, '$1')
+    .replace(/,/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const m = clean.match(/^(.*\S)\s+(\d{1,4})(?:\s*-\s*\d{1,4})?\s*([a-z])?(?:\s+(?:local|bajo|bis|izq|izda|dcha|piso)\b.*)?$/i);
+  if (!m || /\b(km|nave|local|parcela|sector|fase|kil[oó]metro)\.?$/i.test(m[1])) return { street: clean, number: null, ext: '' };
+  return { street: m[1], number: Number(m[2]), ext: (m[3] ?? '').toUpperCase() };
+}
+
+const streetName = (r) => r.street.split(',')[0].replace(/\s+\d+\s*[a-z]?$/i, '');
+const closeness = (a, b) => {
+  const x = new Set(tokens(a));
+  const y = new Set(tokens(b));
+  const both = [...x].filter((t) => y.has(t)).length;
+  return both / (x.size + y.size - both || 1);
+};
+
+/**
+ * Posición de la dirección de una tienda. `status` dice cuánto vale:
+ *  exact    → existe ese número en esa calle y población
+ *  number   → está la calle, pero no el número (punto solo orientativo)
+ *  nonumber → la dirección no lleva número
+ * Devuelve null si ni siquiera aparece la calle. Nunca devuelve el centro del pueblo.
+ */
 export async function geocodeAddress(s, fetchFn) {
   if (!s.address) return null;
-  const results = await searchPlaces(`${s.address}, ${s.town}`, fetchFn);
-  const street = s.address.replace(/\b(n[ºo°.]*\s*)?\d+.*$/i, '');
-  const match = results.find(
-    (r) => (r.cp.split(' ').includes(s.cp) || norm(r.muni) === norm(s.town)) && similarity(r.street.split(',')[0], street || s.address) >= 0.5,
-  );
-  if (!match) return null;
-  const p = await placeCoords(match, fetchFn);
-  return p && { ...p, approx: match.type !== 'portal' };
+  const { street, number, ext } = splitAddress(s.address);
+  const inTown = (r) => r.cp.split(' ').includes(s.cp) || norm(r.muni) === norm(s.town);
+  const sameStreet = (r) => inTown(r) && similarity(streetName(r), street) >= 0.8;
+  const queries = [`${street}${number ? ` ${number}${ext}` : ''}, ${s.town}`];
+  if (!/^(c\/|calle|avda|avenida|av\.|plaza|pza|ctra|carretera|camino|paseo|pol)/i.test(street)) queries.push(`Calle ${queries[0]}`);
+  let near = null;
+  for (const q of queries) {
+    const results = (await searchPlaces(q, fetchFn)).filter(sameStreet);
+    near ??= results[0] ?? null;
+    if (!number) continue;
+    const found = results
+      .filter((r) => r.type === 'portal' && Number(r.portal) === number && r.ext.toUpperCase() === ext)
+      .map((r) => ({ r, score: closeness(streetName(r), street) }))
+      .sort((a, b) => b.score - a.score);
+    if (!found.length) continue;
+    // Dos calles distintas igual de parecidas: no se elige al azar.
+    if (found[1]?.score === found[0].score && norm(streetName(found[1].r)) !== norm(streetName(found[0].r))) break;
+    const point = await placeCoords(found[0].r, fetchFn);
+    if (point) return { ...point, approx: false, status: 'exact', v: 2 };
+  }
+  const point = near && (await placeCoords(near, fetchFn));
+  return point ? { ...point, approx: true, status: number ? 'number' : 'nonumber', v: 2 } : null;
+}
+
+/** Distancia del punto a la calle más próxima del mapa (OSRM). */
+export async function nearestRoad(point, fetchFn) {
+  const d = await getJson(`${OSRM}/nearest/v1/driving/${point.lng.toFixed(6)},${point.lat.toFixed(6)}?number=1`, fetchFn);
+  if (d.code !== 'Ok') throw new Error(d.code);
+  return { meters: Math.round(d.waypoints[0].distance), name: d.waypoints[0].name ?? '' };
 }
 
 const lonlat = (pts) => pts.map((p) => `${p.lng.toFixed(5)},${p.lat.toFixed(5)}`).join(';');

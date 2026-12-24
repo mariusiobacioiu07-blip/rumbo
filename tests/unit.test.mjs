@@ -5,7 +5,7 @@ import * as pdfjs from '../vendor/pdf.min.mjs';
 import { parsePdf, parsePhones, resolveTown, sameStore } from '../js/parser.js';
 import { createRoute, mergeStore, whatsappNumber, intlPhone, makeBackup, readBackup } from '../js/model.js';
 import { mapPoints, routeLegs, parseLocation, linkMessage, listMessage } from '../js/maps.js';
-import { solveOrder, geocodeAddress, geomPoint } from '../js/geo.js';
+import { solveOrder, geocodeAddress, geomPoint, splitAddress } from '../js/geo.js';
 import { buildPdf, manyStores } from './fixture.mjs';
 import { letter, spread, pdfFromText, LEG_COLORS } from '../js/layout.js';
 import { legRange, streetViewUrl, MAX_URL } from '../js/maps.js';
@@ -83,12 +83,12 @@ test('WhatsApp: móviles sí, fijos no, y se puede corregir', () => {
 });
 
 const s = (town, address, extra = {}) => ({ id: address, name: address, town, address, cp: '41800', province: 'Sevilla', ...extra });
-const list = [s('Olivares', 'A'), s('Olivares', 'B'), s('Hinojos', 'C'), s('Olivares', 'D')];
+const list = [s('Olivares', 'A'), s('Olivares', 'B'), s('Tomelloso', 'C'), s('Olivares', 'D')];
 
 test('modo pueblos une solo tiendas consecutivas y respeta el orden', () => {
-  assert.deepEqual(mapPoints(list, 'towns').map((p) => p.q.split(',')[0]), ['Olivares', 'Hinojos', 'Olivares']);
+  assert.deepEqual(mapPoints(list, 'towns').map((p) => p.q.split(',')[0]), ['Olivares', 'Tomelloso', 'Olivares']);
   assert.equal(mapPoints(list, 'addresses').length, 4);
-  assert.deepEqual(mapPoints(list, 'auto').map((p) => p.q.split(',')[0]), ['A', 'B', 'Hinojos', 'D']);
+  assert.deepEqual(mapPoints(list, 'auto').map((p) => p.q.split(',')[0]), ['A', 'B', 'Tomelloso', 'D']);
 });
 
 test('tramos de 9 (o 4), encadenados, con regreso opcional', () => {
@@ -142,10 +142,10 @@ test('el geocodificador solo acepta el mismo código postal o pueblo y no envía
   const urls = [];
   const reply = (body) => async (u) => (urls.push(u), { ok: true, json: async () => body });
   const store = { name: 'Secreto SL', phones: ['600000000'], address: 'Molinos, 18', cp: '13600', town: 'Alcázar de San Juan' };
-  const far = { id: '1', type: 'portal', address: 'CALLE MOLINOS 18', postalCode: '30000', muni: 'Murcia', lat: 1, lng: 1 };
+  const far = { id: '1', type: 'portal', portalNumber: 18, address: 'CALLE MOLINOS 18', postalCode: '30000', muni: 'Murcia', lat: 1, lng: 1 };
   assert.equal(await geocodeAddress(store, reply([far])), null);
   const near = { ...far, postalCode: '13600', muni: 'Alcázar de San Juan', lat: 37.2, lng: -6.3 };
-  assert.deepEqual(await geocodeAddress(store, reply([far, near])), { lat: 37.2, lng: -6.3, approx: false });
+  assert.deepEqual(await geocodeAddress(store, reply([far, near])), { lat: 37.2, lng: -6.3, approx: false, status: 'exact', v: 2 });
   assert.ok(urls.every((u) => !/Secreto|600000000/.test(decodeURIComponent(u))));
   assert.deepEqual(geomPoint('MULTILINESTRING((-5.1 37.1,-5.2 37.2))'), { lat: 37.2, lng: -5.2 });
 });
@@ -255,4 +255,52 @@ test('Street View dentro de la app: sin clave, vista gratuita; con clave, la ofi
   const p = { lat: 37.418414, lng: -6.151991 };
   assert.equal(streetViewEmbedUrl(p), 'https://www.google.com/maps?q=&layer=c&cbll=37.418414,-6.151991&cbp=11,0,0,0,0&output=svembed');
   assert.ok(streetViewEmbedUrl(p, 'K').startsWith('https://www.google.com/maps/embed/v1/streetview?key=K&'));
+});
+
+test('separa calle y número; un km, una nave o «s/n» no son portal', () => {
+  const n = (a) => [splitAddress(a).street, splitAddress(a).number, splitAddress(a).ext];
+  assert.deepEqual(n('Maestra Inventada Rosa, Nº 3'), ['Maestra Inventada Rosa', 3, '']);
+  assert.deepEqual(n('Calle 28 de Febrero, 5'), ['Calle 28 de Febrero', 5, '']);
+  assert.deepEqual(n('Supuesta, 83 A'), ['Supuesta', 83, 'A']);
+  assert.deepEqual(n('San Ejemplo 18-20'), ['San Ejemplo', 18, '']);
+  for (const a of ['Plaza Falsa s/n', 'Ctra. Inventada km 3', 'Poligono Demo Nave 4', 'Las Pruebas']) assert.equal(splitAddress(a).number, null, a);
+});
+
+test('solo da por exacta la calle y el número pedidos; nunca el centro del pueblo', async () => {
+  const shop = { address: 'Real, 3', cp: '41804', town: 'Olivares' };
+  const reply = (list) => async () => ({ ok: true, json: async () => list });
+  const portal = (n, extra) => ({ id: `${n}`, type: 'portal', portalNumber: n, address: `CALLE REAL ${n}, Olivares`, postalCode: '41804', muni: 'Olivares', lat: 37 + n / 1000, lng: -6, ...extra });
+  assert.equal((await geocodeAddress(shop, reply([portal(2), portal(3)]))).lat, 37.003);
+  const other = await geocodeAddress(shop, reply([portal(2), portal(4)]));
+  assert.deepEqual([other.status, other.approx], ['number', true]);
+  assert.equal((await geocodeAddress(shop, reply([portal(3, { extension: 'A' })]))).status, 'number');
+  assert.equal(await geocodeAddress(shop, reply([portal(3, { address: 'CALLE MAYOR 3, Olivares' })])), null);
+  assert.equal(await geocodeAddress(shop, reply([portal(3, { postalCode: '21000', muni: 'Huelva' })])), null);
+  assert.equal(await geocodeAddress(shop, reply([])), null);
+  assert.equal((await geocodeAddress({ ...shop, address: 'Real s/n' }, reply([portal(3)]))).status, 'nonumber');
+  // Dos calles igual de parecidas con ese número: no se elige al azar.
+  const twins = [portal(3, { address: 'CALLE REAL ALTA 3, Olivares' }), portal(3, { address: 'CALLE REAL BAJA 3, Olivares' })];
+  assert.equal((await geocodeAddress(shop, reply(twins)))?.status === 'exact', false);
+});
+
+test('otro PDF no pisa la dirección corregida ni el punto de descarga', () => {
+  const stores = [];
+  createRoute(stores, parsed.stores);
+  const shop = stores[0];
+  Object.assign(shop, { address: 'Calle Corregida, 7', location: { lat: 1, lng: 2 } });
+  shop.locked.push('address');
+  createRoute(stores, parsed.stores);
+  createRoute(stores, parsed.stores);
+  assert.equal(stores.length, 5);
+  assert.equal(shop.address, 'Calle Corregida, 7');
+  assert.deepEqual(shop.location, { lat: 1, lng: 2 });
+});
+
+test('el manifest recibe PDF compartidos y el service worker atiende esa dirección', async () => {
+  const { readFileSync } = await import('node:fs');
+  const manifest = JSON.parse(readFileSync(new URL('../manifest.webmanifest', import.meta.url)));
+  const t = manifest.share_target;
+  assert.deepEqual([t.method, t.enctype, t.params.files[0].name], ['POST', 'multipart/form-data', 'pdf']);
+  const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+  assert.ok(sw.includes("endsWith('/share-target')") && t.action.endsWith('share-target'));
 });

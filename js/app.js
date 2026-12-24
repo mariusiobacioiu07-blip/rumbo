@@ -5,7 +5,7 @@ import { createRoute, mergeStore, newId, whatsappNumber, intlPhone, formatPhone,
 import { routeLegs, legRange, linkMessage, listMessage, whatsappUrl, placeUrl, parseLocation, coords, streetViewUrl, streetViewEmbedUrl } from './maps.js';
 import { letter, legColor, pdfFromText } from './layout.js';
 import { APP_VERSION } from './version.js';
-import { geocodeAddress, searchPlaces, placeCoords, suggestOrder } from './geo.js';
+import { geocodeAddress, nearestRoad, searchPlaces, placeCoords, suggestOrder } from './geo.js';
 import { routeMap, pickerMap, sketch } from './map.js';
 import { icon } from './icons.js';
 
@@ -49,6 +49,10 @@ const LEVELS = [
   ['very', 'Muy difícil', 'Acceso muy difícil'],
   ['', 'Sin valorar', 'Descarga sin valorar'],
 ];
+const ua = navigator.userAgent;
+const OS = /android/i.test(ua) ? 'android' : /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'ios' : 'other';
+const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
 const levelLabel = (s) => (LEVELS.find(([k]) => k === (s.difficulty ?? '')) ?? LEVELS[3])[2];
 const levelDot = (s) => `<u class="level ${s.difficulty || 'unknown'}" role="img" aria-label="${levelLabel(s)}"></u>`;
 /** En la lista: círculo y palabra. */
@@ -58,7 +62,7 @@ const levelTag = (s) => `<span class="tag">${levelDot(s)}${LEVELS.find(([k]) => 
 function precision(s) {
   if (s.location) return { approx: false, text: 'Punto de descarga guardado' };
   if (s.geo && !s.geo.approx) return { approx: false, text: 'Dirección localizada' };
-  if (s.geo) return { approx: true, text: 'Aproximada: calle sin número' };
+  if (s.geo) return { approx: true, text: 'Aproximada: número sin localizar' };
   return { approx: true, text: 'Aproximada: centro del pueblo' };
 }
 
@@ -105,13 +109,14 @@ function mapData(route, { picked = null, selected = null } = {}) {
   return { pins, lines, unlocated: stores.filter((_, i) => !points[i]) };
 }
 
-const geoKey = (s) => `${s.address}|${s.cp}|${s.town}`;
+// El «2» obliga a volver a localizar lo guardado por versiones que daban por bueno otro número.
+const geoKey = (s) => `2|${s.address}|${s.cp}|${s.town}`;
 
 /** Localiza en segundo plano las calles que faltan. Si no hay red, no pasa nada. */
 async function locate(stores, onChange) {
   let failures = 0;
   for (const s of stores) {
-    if (s.location || !s.address || s.geoTried === geoKey(s)) continue;
+    if (!s.address || s.geoTried === geoKey(s)) continue;
     try {
       const geo = await geocodeAddress(s);
       s.geo = geo;
@@ -221,7 +226,7 @@ function locationSheet({ title, current, near, search, onSave, onRemove }) {
           (pos) => done({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
           () => {
             $('[data-gps]', w).textContent = 'Usar mi posición actual';
-            fail('No he podido leer tu posición. Revisa el permiso de ubicación en Ajustes del iPhone.');
+            fail('No he podido leer tu posición. Revisa el permiso de ubicación en los ajustes del teléfono.');
           },
           { enableHighAccuracy: true, timeout: 15000 },
         );
@@ -304,7 +309,24 @@ const warehouseSheet = () =>
 
 /* ---------- importar ---------- */
 
+const importing = new Set();
+
+async function fingerprint(bytes) {
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** El mismo archivo no crea dos rutas: se abre la que ya salió de él. */
 async function importPdf(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const hash = await fingerprint(bytes);
+  const before = state.routes.find((r) => r.hash === hash);
+  if (before) {
+    toast('Ese PDF ya estaba importado. Abro su ruta.');
+    return go(`#/ruta/${before.id}`);
+  }
+  if (importing.has(hash)) return;
+  importing.add(hash);
   const busy = document.createElement('div');
   busy.className = 'busy';
   busy.innerHTML = '<div class="spinner"></div><p>Leyendo el PDF…</p>';
@@ -312,10 +334,11 @@ async function importPdf(file) {
   try {
     const [pdfjs, table] = await Promise.all([import('../vendor/pdf.min.mjs'), cpTable()]);
     pdfjs.GlobalWorkerOptions.workerSrc = new URL('../vendor/pdf.worker.min.mjs', import.meta.url).href;
-    const { stores, unreadable } = await parsePdf(pdfjs, new Uint8Array(await file.arrayBuffer()), table);
+    const { stores, unreadable } = await parsePdf(pdfjs, bytes, table);
     if (!stores.length) throw new Error('empty');
     const { route, touched } = createRoute(state.stores, stores);
     route.unreadable = unreadable;
+    route.hash = hash;
     await db.put('stores', ...touched);
     await saveRoute(route);
     state.routes.push(route);
@@ -325,7 +348,22 @@ async function importPdf(file) {
     console.warn('No se pudo importar el PDF:', err?.message);
     toast(err?.message === 'empty' ? 'No he encontrado tiendas en este PDF. ¿Es una foto o un escaneo?' : 'No he podido abrir el PDF.');
   } finally {
+    importing.delete(hash);
     busy.remove();
+  }
+}
+
+/** PDF recibido con «Compartir» en Android: lo dejó aquí el service worker. */
+async function receiveShared() {
+  const result = new URLSearchParams(location.search).get('compartido');
+  if (result) history.replaceState(null, '', location.pathname + location.hash);
+  if (result === 'error') return toast('No ha llegado ningún PDF. Compártelo otra vez o usa «Importar PDF».');
+  if (!window.caches || !(await caches.has('compartido'))) return;
+  const file = await (await caches.open('compartido')).match('pdf-compartido');
+  try {
+    if (file) await importPdf(await file.blob());
+  } finally {
+    await caches.delete('compartido');
   }
 }
 
@@ -338,7 +376,15 @@ const SHORTCUT_STEPS = `<ol class="steps">
 </ol>
 <p class="muted">Uso: en WhatsApp abre el PDF → Compartir → «PDF a Rumbo» → abre Rumbo → «Pegar PDF de WhatsApp» → «Pegar».</p>`;
 
-const shortcutSheet = () => sheet(`${sheetHead('Atajo para WhatsApp')}${SHORTCUT_STEPS}`);
+const ANDROID_STEPS = `<ol class="steps">
+  <li>Abre Rumbo en <strong>Chrome</strong> → menú <strong>⋮</strong> → <strong>Instalar aplicación</strong> (o «Añadir a pantalla de inicio» → «Instalar»). Solo una vez.</li>
+  <li>En WhatsApp, abre el PDF y toca <strong>Compartir</strong>.</li>
+  <li>Elige <strong>Rumbo</strong>. La ruta se abre sola.</li>
+</ol>
+<p class="muted">Si Rumbo no sale en la lista, desinstálala e instálala de nuevo desde Chrome (exporta antes una copia en ⚙). También puedes guardar el PDF y usar «Importar PDF».</p>`;
+
+const shortcutSheet = () => sheet(`${sheetHead('Atajo para WhatsApp (iPhone)')}${SHORTCUT_STEPS}`);
+const androidSheet = () => sheet(`${sheetHead('Desde WhatsApp (Android)')}${ANDROID_STEPS}`);
 
 function manualPasteSheet() {
   sheet(
@@ -401,11 +447,16 @@ function homeScreen() {
     <h2 class="hero-title">Prepara tu ruta</h2>
     <img class="hero" src="assets/furgoneta.webp" alt="" width="1200" height="760">
     <label class="btn primary big">${icon.file()} Importar PDF<input type="file" accept="application/pdf,.pdf" hidden data-pdf></label>
-    <button class="btn link" data-paste>Pegar PDF de WhatsApp</button>
+    ${
+      OS === 'android'
+        ? `<button class="btn link" data-android>${installed() ? 'O compártelo desde WhatsApp' : 'Instala Rumbo para compartir desde WhatsApp'}</button>`
+        : '<button class="btn link" data-paste>Pegar PDF de WhatsApp</button>'
+    }
     ${last ? `<h3>Última ruta</h3>${routeCard(last)}` : ''}
   </main>${tabbar('home')}`;
   $('[data-pdf]').onchange = (e) => e.target.files[0] && importPdf(e.target.files[0]);
-  $('[data-paste]').onclick = pasteImport;
+  $('[data-paste]')?.addEventListener('click', pasteImport);
+  $('[data-android]')?.addEventListener('click', androidSheet);
   cpTable().catch(() => {});
 }
 
@@ -891,22 +942,72 @@ function storeScreen(store, route) {
       app.querySelectorAll('[data-level]').forEach((x) => x.setAttribute('aria-pressed', x === b));
     };
   });
-  // Street View: en el punto de descarga guardado; si no, en la dirección localizada.
+  // Street View: nunca depende del modo de ruta ni usa puntos aproximados.
+  let view = null; // 'unload' | 'shop'
+  let open = false;
+  const manual = store.locked.some((k) => ['address', 'cp', 'town'].includes(k));
+  const fullAddress = [store.address, `${store.cp} ${store.town}`, store.province].filter(Boolean).join(', ');
+  const why = () => {
+    if (!store.address) return 'La tienda no tiene dirección.';
+    if (store.geoTried !== geoKey(store)) return navigator.onLine ? 'Buscando la dirección exacta…' : 'Sin conexión: no puedo buscar la dirección.';
+    if (store.geo?.status === 'number') return 'No encuentro ese número en esa calle.';
+    if (store.geo?.status === 'nonumber') return 'La dirección no tiene número, así que no puedo saber en qué punto de la calle está.';
+    return 'No encuentro esta calle en esa población.';
+  };
   const streetView = () => {
     const box = $('[data-street]');
-    const point = store.location ?? store.geo;
-    if (!point) {
-      box.innerHTML = '<p class="card pad muted">Guarda la ubicación de descarga para ver Street View en ese punto.</p>';
-      return;
-    }
-    const approx = precision(store).approx ? '<p class="muted">Posición aproximada: guarda la descarga para afinar.</p>' : '';
-    const key = state.settings.googleKey;
-    box.innerHTML = `<button class="btn secondary" data-embed>Ver Street View aquí</button><a class="btn link" target="_blank" rel="noopener noreferrer" href="${esc(streetViewUrl(point))}">Abrir en Google Maps</a>${approx}`;
-    // Solo al tocar: hasta entonces no se envía nada a Google ni se gastan datos.
-    $('[data-embed]').onclick = () => {
-      if (!navigator.onLine) return toast('Sin conexión: Street View necesita internet.');
-      box.innerHTML = `<iframe class="street" title="Street View" allow="accelerometer; gyroscope; fullscreen" allowfullscreen referrerpolicy="origin" src="${esc(streetViewEmbedUrl(point, key))}"></iframe><a class="btn link" target="_blank" rel="noopener noreferrer" href="${esc(streetViewUrl(point))}">¿No se ve? Abrir en Google Maps</a>${approx}`;
+    if (!box) return;
+    const exact = store.geo?.v === 2 && !store.geo.approx && store.geoTried === geoKey(store);
+    const targets = [
+      store.location && { key: 'unload', tab: 'Descarga', point: store.location, what: 'Punto de descarga guardado por ti' },
+      exact && { key: 'shop', tab: 'Tienda', point: store.geo, what: `${manual ? 'Dirección corregida por ti' : 'Dirección del PDF'}: ${fullAddress}` },
+    ].filter(Boolean);
+    const fix = `<div class="tools"><button data-sv-map>Marcar en el mapa</button><button data-sv-edit>Corregir dirección</button></div>`;
+    const bind = () => {
+      $('[data-sv-map]', box)?.addEventListener('click', () => $('[data-location]').click());
+      $('[data-sv-edit]', box)?.addEventListener('click', () => editSheet(store, render));
     };
+    if (!targets.length) {
+      box.innerHTML = `<div class="card pad"><p><strong>Dirección sin localizar.</strong> ${why()}</p><p class="muted">${esc(fullAddress)}</p></div>${fix}`;
+      return bind();
+    }
+    const target = targets.find((t) => t.key === view) ?? targets[0];
+    const key = state.settings.googleKey;
+    const outside = `<a class="btn link" target="_blank" rel="noopener noreferrer" href="${esc(streetViewUrl(target.point))}">${open ? '¿No se ve? Abrir' : 'Abrir'} en Google Maps</a>`;
+    box.innerHTML = `${
+      targets.length > 1
+        ? `<div class="segmented">${targets.map((t) => `<button data-view="${t.key}" aria-pressed="${t === target}">${t.tab}</button>`).join('')}</div>`
+        : ''
+    }<p class="muted" data-what>${esc(target.what)}</p>${
+      open
+        ? `<iframe class="street" title="Street View" allow="accelerometer; gyroscope; fullscreen" allowfullscreen referrerpolicy="origin" src="${esc(streetViewEmbedUrl(target.point, key))}"></iframe>
+           <p class="muted">Google elige la foto más cercana y sin clave no dice a qué distancia está: comprueba la calle y el número que muestra arriba a la izquierda.</p>
+           <p class="warn" data-far hidden></p>`
+        : '<button class="btn secondary" data-embed>Ver Street View aquí</button>'
+    }${outside}${store.location && !exact ? `<p class="muted">Dirección de la tienda sin localizar. ${why()}</p>` : ''}${exact ? '' : fix}`;
+    bind();
+    box.querySelectorAll('[data-view]').forEach((b) => {
+      b.onclick = () => {
+        view = b.dataset.view;
+        streetView();
+      };
+    });
+    // Solo al tocar: hasta entonces no se envía nada a Google ni se gastan datos.
+    $('[data-embed]', box)?.addEventListener('click', () => {
+      if (!navigator.onLine) return toast('Sin conexión: Street View necesita internet.');
+      open = true;
+      streetView();
+    });
+    if (open) {
+      const note = $('[data-far]', box);
+      nearestRoad(target.point)
+        .then((road) => {
+          if (road.meters <= 40 || !note.isConnected) return;
+          note.textContent = `Atención: el punto está a unos ${road.meters} m de la calle más próxima${road.name ? ` (${road.name})` : ''}. La imagen puede no ser de este sitio.`;
+          note.hidden = false;
+        })
+        .catch(() => {});
+    }
   };
   streetView();
   let timer;
@@ -969,7 +1070,8 @@ function storeScreen(store, route) {
       },
     });
   cpTable()
-    .then(() => locate([store], streetView))
+    .then(() => locate([store], () => {}))
+    .then(streetView)
     .catch(() => {});
 }
 
@@ -1084,7 +1186,8 @@ function settingsScreen() {
     <h3>Google Maps</h3>
     <label class="card pad switch-row"><span>Modo compatible<small>4 paradas por tramo en lugar de 9</small></span><input type="checkbox" role="switch" data-compat ${state.settings.compat ? 'checked' : ''}></label>
     <h3>WhatsApp → Rumbo</h3>
-    <button class="btn secondary" data-help>Cómo crear el atajo</button>
+    ${OS !== 'android' ? '<button class="btn secondary" data-help>Cómo crear el atajo (iPhone)</button>' : ''}
+    ${OS !== 'ios' ? '<button class="btn secondary" data-android>Cómo compartir el PDF (Android)</button>' : ''}
     <h3>Clave de Street View</h3>
     <input class="card pad wide" placeholder="Clave de Google (opcional)" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(state.settings.googleKey ?? '')}" data-key>
     <p class="muted">No hace falta. Sin clave se usa la vista gratuita de Google; si algún día deja de funcionar, puedes poner una clave aquí.</p>
@@ -1101,7 +1204,8 @@ function settingsScreen() {
   $('[data-phone]').onchange = (e) => ((state.settings.warehousePhone = e.target.value.trim()), saveSettings());
   $('[data-compat]').onchange = (e) => ((state.settings.compat = e.target.checked), saveSettings());
   $('[data-export]').onclick = exportBackup;
-  $('[data-help]').onclick = shortcutSheet;
+  $('[data-help]')?.addEventListener('click', shortcutSheet);
+  $('[data-android]')?.addEventListener('click', androidSheet);
   $('[data-update]').onclick = (e) => checkUpdate(e.currentTarget);
   $('[data-key]').onchange = (e) => ((state.settings.googleKey = e.target.value.trim()), saveSettings());
   $('[data-import]').onchange = (e) => e.target.files[0] && importBackup(e.target.files[0]);
@@ -1135,6 +1239,7 @@ async function start() {
   window.addEventListener('hashchange', render);
   render();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  await receiveShared();
 }
 
 start();

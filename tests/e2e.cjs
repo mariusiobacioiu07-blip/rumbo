@@ -1,4 +1,5 @@
-// Recorrido completo en Chromium con tamaño de iPhone 13 Pro Max. Servicios externos simulados.
+// Recorrido completo en Chromium. Por defecto, como un iPhone 13 Pro Max; con DEVICE='Pixel 7',
+// como un Android. Es siempre Chromium: no prueba Safari. Servicios externos simulados.
 const { chromium, devices } = require('playwright');
 const { spawn } = require('node:child_process');
 const assert = require('node:assert/strict');
@@ -10,6 +11,8 @@ const PORT = 4179;
 const BASE = `http://localhost:${PORT}/`;
 const SHOTS = process.env.SHOTS;
 const step = (m) => console.log('✓', m);
+const DEVICE = process.env.DEVICE || 'iPhone 13 Pro Max';
+const ANDROID = /android/i.test(devices[DEVICE].userAgent);
 
 async function mockNetwork(page, seen, down = false) {
   await page.route(/cartociudad|project-osrm|openfreemap/, async (route) => {
@@ -34,7 +37,10 @@ async function mockNetwork(page, seen, down = false) {
   await new Promise((r) => setTimeout(r, 700));
   const browser = await chromium.launch();
   try {
-    const { defaultBrowserType, ...iphone } = devices['iPhone 13 Pro Max'];
+    const { defaultBrowserType, ...iphone } = devices[DEVICE];
+    // Mismas tiendas en otro archivo: el idéntico se reconoce como ya importado.
+    let copies = 0;
+    const again = (buffer) => Buffer.concat([buffer, Buffer.from(`\n%copia ${++copies}\n`)]);
     const context = await browser.newContext({ ...iphone, locale: 'es-ES', serviceWorkers: 'block', acceptDownloads: true });
     const page = await context.newPage();
     const errors = [];
@@ -163,7 +169,7 @@ async function mockNetwork(page, seen, down = false) {
     step('ficha: ubicación, foto, notas y corrección de WhatsApp');
 
     await page.goto(BASE);
-    await page.locator('[data-pdf]').setInputFiles(pdf);
+    await page.locator('[data-pdf]').setInputFiles({ ...pdf, buffer: again(pdf.buffer) });
     await page.locator('[data-stops] a', { hasText: 'Úbeda' }).click();
     await page.getByText('Descarga guardada').waitFor();
     assert.equal(await page.locator('textarea').inputValue(), 'Puerta azul detrás de la nave');
@@ -270,8 +276,10 @@ async function mockNetwork(page, seen, down = false) {
     await page.locator('[data-location]').click();
     await page.locator('[data-coords] input').fill('38.5, -3.5');
     await page.locator('[data-coords] button').click();
-    const street = page.getByRole('link', { name: 'Abrir en Google Maps' }).last();
+    const street = page.locator('[data-street] a');
     await page.locator('[data-embed]').waitFor();
+    assert.ok((await page.locator('[data-street]').textContent()).includes('Dirección de la tienda sin localizar'));
+    assert.equal(await page.locator('[data-view]').count(), 0);
     assert.ok((await street.getAttribute('href')).includes('map_action=pano&viewpoint=38.500000%2C-3.500000'));
     await page.route(/google\.com\/maps/, (r) => r.fulfill({ body: '<p>street</p>', contentType: 'text/html' }));
     const ficha = page.url();
@@ -289,19 +297,32 @@ async function mockNetwork(page, seen, down = false) {
     await shot('5-ficha-nueva');
     step('ficha: dificultad, notas y Street View dentro de la app, con y sin clave');
 
-    await page.goto(`${BASE}#/`);
-    const b64 = buildPdf().toString('base64');
-    await page.evaluate((t) => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => t, writeText: async (v) => (window.cleared = v) } }), b64);
-    await page.locator('[data-paste]').click();
-    await page.locator('[data-stops] li[data-id]').nth(4).waitFor();
-    assert.equal(await page.locator('[data-stops] li[data-id]').count(), 5);
-    assert.equal(await page.evaluate(() => window.cleared), ' ');
-    await page.goto(`${BASE}#/`);
-    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => { throw new Error('no'); } } }));
-    await page.locator('[data-paste]').click();
-    await page.locator('[data-paste]:is(textarea)').fill(b64);
-    await page.locator('[data-stops] li[data-id]').nth(4).waitFor();
-    step('importar desde el portapapeles, automático y pegando a mano');
+    if (ANDROID) {
+      await page.goto(`${BASE}#/`);
+      assert.equal(await page.locator('[data-paste]').count(), 0);
+      await page.locator('[data-android]').click();
+      assert.ok((await page.locator('.sheet').textContent()).includes('Compartir'));
+      await page.locator('.sheet [data-close]').click();
+      await page.goto(`${BASE}#/ajustes`);
+      assert.equal(await page.locator('[data-help]').count(), 0);
+      step('Android: instrucciones propias, sin el pegado del iPhone');
+    } else {
+      await page.goto(`${BASE}#/ajustes`);
+      assert.equal(await page.locator('[data-android]').count(), 0);
+      await page.goto(`${BASE}#/`);
+      const b64 = again(buildPdf()).toString('base64');
+      await page.evaluate((t) => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => t, writeText: async (v) => (window.cleared = v) } }), b64);
+      await page.locator('[data-paste]').click();
+      await page.locator('[data-stops] li[data-id]').nth(4).waitFor();
+      assert.equal(await page.locator('[data-stops] li[data-id]').count(), 5);
+      assert.equal(await page.evaluate(() => window.cleared), ' ');
+      await page.goto(`${BASE}#/`);
+      await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => { throw new Error('no'); } } }));
+      await page.locator('[data-paste]').click();
+      await page.locator('[data-paste]:is(textarea)').fill(again(buildPdf()).toString('base64'));
+      await page.locator('[data-stops] li[data-id]').nth(4).waitFor();
+      step('importar desde el portapapeles, automático y pegando a mano');
+    }
     assert.deepEqual(errors, []);
 
     // Con mapa base cargado (estilo mínimo simulado): los marcadores deben verse.
@@ -386,7 +407,7 @@ async function mockNetwork(page, seen, down = false) {
       assert.equal(await p4.locator('textarea').inputValue(), 'Calle demasiado estrecha');
       // Otro PDF con las mismas tiendas: se recuperan.
       await p4.goto('http://localhost:4192/#/');
-      await p4.locator('[data-pdf]').setInputFiles(pdf);
+      await p4.locator('[data-pdf]').setInputFiles({ ...pdf, buffer: again(pdf.buffer) });
       await p4.locator('[data-stops] li', { hasText: 'Muy difícil' }).waitFor();
       // La ficha enseña la dificultad sin desplazarse.
       await p4.locator('[data-stops] li a').first().click();
@@ -394,12 +415,123 @@ async function mockNetwork(page, seen, down = false) {
       assert.ok(box.y + box.height < p4.viewportSize().height, JSON.stringify(box));
       if (process.env.SHOTS) await p4.screenshot({ path: `${process.env.SHOTS}/6-ficha-v3.png` });
       await p4.goto('http://localhost:4192/#/');
-      await p4.locator('[data-pdf]').setInputFiles(pdf);
+      await p4.locator('[data-pdf]').setInputFiles({ ...pdf, buffer: again(pdf.buffer) });
       await p4.locator('[data-stops] li', { hasText: 'Muy difícil' }).waitFor();
       if (process.env.SHOTS) await p4.screenshot({ path: `${process.env.SHOTS}/7-lista-v3.png` });
       await installed.close();
       server.close();
       step('actualizar desde Ajustes conserva dificultad y observaciones, también con otro PDF');
+    }
+
+    // Compartir desde Android: un envío real de formulario que atiende el service worker.
+    {
+      const shared = await browser.newContext({ ...iphone, locale: 'es-ES' });
+      const p5 = await shared.newPage();
+      const posts = [];
+      shared.on('response', (r) => r.request().method() === 'POST' && !r.fromServiceWorker() && posts.push(r.url()));
+      await p5.route(/openfreemap|cartociudad|project-osrm/, (r) => r.abort());
+      await p5.goto(BASE);
+      await p5.evaluate(() => navigator.serviceWorker.ready);
+      const share = async (buffer) => {
+        await p5.evaluate((b64) => {
+          const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+          const data = new DataTransfer();
+          data.items.add(new File([bytes], 'reparto.pdf', { type: 'application/pdf' }));
+          const form = Object.assign(document.createElement('form'), { method: 'post', action: './share-target', enctype: 'multipart/form-data' });
+          const input = Object.assign(document.createElement('input'), { type: 'file', name: 'pdf' });
+          input.files = data.files;
+          form.append(input);
+          document.body.append(form);
+          form.submit();
+        }, buffer.toString('base64'));
+        await p5.waitForURL(/#\/ruta\//);
+        await p5.locator('[data-stops] li[data-id]').nth(4).waitFor();
+        return p5.url();
+      };
+      const first = await share(buildPdf());
+      assert.ok(!first.includes('compartido') && !first.includes('JVBER'));
+      assert.equal(await p5.evaluate(() => caches.has('compartido')), false);
+      await p5.goto(BASE);
+      assert.equal(await share(buildPdf()), first);
+      await p5.locator('text=Ese PDF ya estaba importado').waitFor();
+      await p5.goto(`${BASE}#/rutas`);
+      assert.equal(await p5.locator('a[href^="#/ruta/"]').count(), 1);
+      assert.deepEqual(posts, []);
+      step('compartir un PDF: abre la ruta, sin duplicados y sin salir del teléfono');
+      await shared.close();
+    }
+
+    // Street View: prioridad de ubicaciones, con cualquier modo de ruta.
+    {
+      const sv = await browser.newContext({ ...iphone, locale: 'es-ES', serviceWorkers: 'block' });
+      const p6 = await sv.newPage();
+      const asked = [];
+      await p6.route(/openfreemap/, (r) => r.abort());
+      await p6.route(/google\.com\/maps/, (r) => r.fulfill({ body: '<p>street</p>', contentType: 'text/html' }));
+      await p6.route(/project-osrm/, (r) =>
+        r.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: { code: 'Ok', waypoints: [{ distance: r.request().url().includes('-3.000000') ? 180 : 6, name: 'Calle de Prueba' }], routes: [{ geometry: { coordinates: [] } }] } }));
+      await p6.route(/cartociudad/, (r) => {
+        const q = new URL(r.request().url()).searchParams.get('q');
+        asked.push(q);
+        // Solo existen «Molinos 18» y «Corregida 7».
+        const hit = [['Molinos', 18, '13600', 'Alcázar de San Juan', 39.39], ['Corregida', 7, '13700', 'Tomelloso', 39.16]].find(([name]) => q.includes(name));
+        const list = hit ? [{ id: '1', type: 'portal', portalNumber: hit[1], address: `CALLE ${hit[0].toUpperCase()} ${hit[1]}, ${hit[3]}`, postalCode: hit[2], muni: hit[3], lat: hit[4], lng: -3.2 }] : [];
+        return r.fulfill({ json: list, headers: { 'access-control-allow-origin': '*' } });
+      });
+      await p6.goto(BASE);
+      await p6.locator('[data-pdf]').setInputFiles(pdf);
+      await p6.locator('[data-stops] li[data-id]').nth(4).waitFor();
+      const openShop = async (text) => {
+        await p6.locator('[data-stops] li', { hasText: text }).locator('a').click();
+        await p6.locator('[data-street] > *').first().waitFor();
+      };
+      const back = () => p6.locator('header a.icon-btn').click();
+      const frameAt = () => p6.locator('iframe.street').getAttribute('src').then((u) => new URL(u).searchParams.get('cbll'));
+
+      // Dirección exacta, con el modo «Pueblos» activo.
+      assert.equal(await p6.locator('[data-mode=towns]').getAttribute('aria-pressed'), 'true');
+      await openShop('Alcázar');
+      await p6.locator('[data-embed]').click();
+      assert.equal(await frameAt(), '39.390000,-3.200000');
+
+      // Descarga guardada: manda, y se puede volver a la tienda.
+      await p6.locator('[data-location]').click();
+      await p6.locator('[data-coords] input').fill('39.4, -3.000000');
+      await p6.locator('[data-coords] button').click();
+      await p6.locator('[data-view=unload][aria-pressed=true]').waitFor();
+      await p6.locator('[data-embed]').click();
+      assert.equal(await frameAt(), '39.400000,-3.000000');
+      await p6.locator('[data-far]:not([hidden])', { hasText: '180 m' }).waitFor();
+      await p6.locator('[data-view=shop]').click();
+      assert.equal(await frameAt(), '39.390000,-3.200000');
+      assert.equal(await p6.locator('[data-far]').isVisible(), false);
+      if (process.env.SHOTS) await p6.locator('[data-street]').screenshot({ path: `${process.env.SHOTS}/9-sv-conmutador.png` });
+      await back();
+
+      // Sin localizar: ni marco ni punto aproximado; se ofrece corregir.
+      await openShop('Tomelloso');
+      await p6.locator('text=Dirección sin localizar').waitFor();
+      assert.equal(await p6.locator('[data-embed], iframe.street, [data-street] a').count(), 0);
+      if (process.env.SHOTS) await p6.locator('[data-street]').screenshot({ path: `${process.env.SHOTS}/10-sv-sin-localizar.png` });
+      await p6.locator('[data-sv-edit]').click();
+      await p6.locator('.sheet input[name=address]').fill('Calle Corregida, 7');
+      await p6.locator('.sheet button.primary').click();
+      await p6.locator('[data-embed]').click();
+      assert.equal(await frameAt(), '39.160000,-3.200000');
+      assert.ok((await p6.locator('[data-what]').textContent()).startsWith('Dirección corregida por ti'));
+
+      // Otro PDF: se conservan la corrección y el punto de descarga.
+      await p6.goto(`${BASE}#/`);
+      await p6.locator('[data-pdf]').setInputFiles({ ...pdf, buffer: again(pdf.buffer) });
+      await p6.locator('[data-stops] li[data-id]').nth(4).waitFor();
+      await openShop('Tomelloso');
+      assert.ok((await p6.locator('[data-what]').textContent()).includes('Calle Corregida, 7'));
+      await back();
+      await openShop('Alcázar');
+      assert.equal(await p6.locator('[data-view=unload]').getAttribute('aria-pressed'), 'true');
+      assert.ok(asked.every((q) => !/Bazar|Establecimientos|Perez Demo|Casa Ficticia|Ruiz Muestra|925000|926000|953000/.test(q)), asked.join(' | '));
+      step('Street View: descarga > dirección corregida > PDF, sin puntos aproximados');
+      await sv.close();
     }
 
     // Sin conexión y con los servicios caídos: importar, ordenar y enlazar.
