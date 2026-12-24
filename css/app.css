@@ -265,3 +265,9 @@ html { -webkit-tap-highlight-color: transparent; overscroll-behavior-y: contain;
 .warn { margin: 8px 0; padding: 10px 12px; border-radius: 12px; background: #fff4e0; color: #8a5200; font-weight: 600; }
 [data-street] .segmented { grid-template-columns: 1fr 1fr; }
 [data-street] > p { margin: 8px 4px; }
+.home-stop { display: flex; align-items: center; gap: 12px; padding: 12px 16px; margin-top: 8px; }
+.home-stop span { flex: 1; }
+.home-stop small { display: block; color: var(--muted); }
+.sheet [data-find] { margin-top: 8px; }
+.sheet [data-places] h3 { margin: 8px 4px 0; }
+.sheet [data-places]:empty { display: none; }

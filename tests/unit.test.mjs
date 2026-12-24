@@ -310,3 +310,8 @@ test('iPhone: el enlace para la app de Google Maps conserva origen, destino y pa
   const url = 'https://www.google.com/maps/dir/?api=1&origin=1,2&destination=C&waypoints=A%7CB';
   assert.equal(mapsAppUrl(url), 'comgooglemapsurl://www.google.com/maps/dir/?api=1&origin=1,2&destination=C&waypoints=A%7CB');
 });
+
+test('una parada buscada por dirección va a su punto también en modo Pueblos', () => {
+  const home = { town: 'Dos Hermanas', province: 'Sevilla', address: 'Calle X', cp: '41703', location: { lat: 37.2, lng: -5.9 }, direct: true };
+  for (const mode of ['towns', 'auto', 'addresses']) assert.equal(mapPoints([home], mode)[0].q, '37.200000,-5.900000', mode);
+});

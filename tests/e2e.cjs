@@ -567,6 +567,47 @@ async function mockNetwork(page, seen, down = false) {
       await app.close();
     }
 
+    // Añadir parada: por dirección y volver al almacén.
+    {
+      const ctx = await browser.newContext({ ...iphone, locale: 'es-ES', serviceWorkers: 'block' });
+      const p8 = await ctx.newPage();
+      await p8.route(/openfreemap|project-osrm/, (r) => r.abort());
+      await p8.route(/cartociudad/, (r) => {
+        const q = new URL(r.request().url()).searchParams.get('q');
+        const list = q.includes('Nave') ? [{ id: '9', type: 'portal', portalNumber: 4, address: 'CALLE NAVE 4, Tomelloso', tip_via: 'CALLE', postalCode: '13700', muni: 'Tomelloso', lat: 39.1, lng: -3.0 }] : [];
+        return r.fulfill({ json: list, headers: { 'access-control-allow-origin': '*' } });
+      });
+      await p8.goto(BASE);
+      await p8.locator('[data-pdf]').setInputFiles(pdf);
+      await p8.locator('[data-stops] li[data-id]').nth(4).waitFor();
+      await p8.getByText('Guarda tu almacén').click();
+      await p8.locator('[data-coords] input').fill('39.9, -4.8');
+      await p8.locator('[data-coords] button').click();
+      await p8.locator('.sheet-wrap').waitFor({ state: 'detached' });
+      await p8.locator('[data-add]').click();
+      await p8.locator('[data-filter]').fill('Calle Nave 4');
+      await p8.locator('[data-find] button').click();
+      await p8.locator('[data-places] [data-i]').click();
+      await p8.locator('[data-stops] li[data-id]').nth(5).waitFor();
+      const dest = async () => new URL(await p8.locator('[data-open] a').getAttribute('href')).searchParams.get('destination');
+      assert.equal(await dest(), '39.100000,-3.000000');
+      assert.ok((await p8.locator('[data-stops] li').nth(5).textContent()).includes('CALLE NAVE 4'));
+      await p8.locator('[data-add]').click();
+      await p8.locator('[data-back-home]').click();
+      await p8.locator('.home-stop').waitFor();
+      assert.equal(await dest(), '39.900000,-4.800000');
+      assert.equal(await p8.locator('[data-return]').isChecked(), true);
+      if (process.env.SHOTS) await p8.locator('.home-stop').scrollIntoViewIfNeeded(), await p8.screenshot({ path: `${process.env.SHOTS}/11-volver.png` });
+      await p8.locator('[data-add]').click();
+      assert.equal(await p8.locator('[data-back-home]').count(), 0);
+      if (process.env.SHOTS) await p8.screenshot({ path: `${process.env.SHOTS}/12-anadir.png` });
+      await p8.locator('.sheet [data-close]').click();
+      await p8.locator('[data-no-home]').click();
+      assert.equal(await dest(), '39.100000,-3.000000');
+      step('añadir parada por dirección y volver al almacén');
+      await ctx.close();
+    }
+
     // Sin conexión y con los servicios caídos: importar, ordenar y enlazar.
     const offline = await browser.newContext({ ...iphone, locale: 'es-ES' });
     const p2 = await offline.newPage();

@@ -58,6 +58,11 @@ Sin clave, Google no informa de qué foto elige ni a qué distancia: comprueba l
 avisa si el punto está a más de 40 m de la calle más próxima. La vista sin clave **no está documentada** por Google y puede
 dejar de funcionar; queda «Abrir en Google Maps».
 
+## Añadir paradas
+
+«Añadir parada» busca entre tus tiendas o por dirección (también coordenadas o un punto del mapa). Una parada buscada
+por dirección va a ese punto en cualquier modo. **Volver al almacén (última parada)** lo pone al final de la ruta.
+
 ## Privacidad
 
 El PDF se lee en el propio teléfono y solo se extrae la cabecera de cada tienda. Para el mapa y el orden se

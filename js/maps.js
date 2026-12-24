@@ -26,7 +26,8 @@ export function mapPoints(stores, mode) {
   for (const s of stores) count.set(townKey(s), (count.get(townKey(s)) ?? 0) + 1);
   const out = [];
   stores.forEach((s, i) => {
-    const byTown = mode === 'towns' || (mode === 'auto' && count.get(townKey(s)) === 1);
+    // Una parada buscada por dirección va siempre a su punto, en cualquier modo.
+    const byTown = !s.direct && (mode === 'towns' || (mode === 'auto' && count.get(townKey(s)) === 1));
     const q = byTown ? townQuery(s) : storeQuery(s);
     if (out.at(-1)?.q === q) out.at(-1).idx.push(i);
     else out.push({ q, idx: [i] });

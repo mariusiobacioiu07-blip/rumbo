@@ -546,6 +546,7 @@ function routeScreen(route) {
       </div>
       <div data-notices></div>
       <ol class="card stops" data-stops></ol>
+      <div data-home></div>
       <button class="btn link" data-add>${icon.plus()} Añadir parada</button>
       <div data-legs></div>
     </section>
@@ -577,6 +578,14 @@ function routeScreen(route) {
     $('[data-count]').textContent = plural(stores.length);
     app.querySelectorAll('[data-mode]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === route.mode));
     $('[data-return]').checked = route.returnToStart;
+    $('[data-home]').innerHTML =
+      route.returnToStart && startPoint()
+        ? `<div class="card home-stop">${icon.pin()}<span><strong>Almacén</strong><small>Última parada</small></span><button class="link" data-no-home>Quitar</button></div>`
+        : '';
+    $('[data-no-home]')?.addEventListener('click', () => {
+      route.returnToStart = false;
+      commit().then(refreshMap);
+    });
 
     const notices = [];
     if (!startPoint()) notices.push('<button class="notice" data-warehouse><strong>Guarda tu almacén</strong> para que la ruta salga desde allí. Solo una vez.</button>');
@@ -779,25 +788,91 @@ function mapScreen(route) {
 
 function addStopSheet(route, done) {
   const free = state.stores.filter((s) => !route.stops.some((x) => x.storeId === s.id)).sort((a, b) => a.town.localeCompare(b.town, 'es'));
-  const add = (id) => (route.stops.push({ storeId: id, schedule: '' }), done());
+  const add = (id) => {
+    if (!route.stops.some((x) => x.storeId === id)) route.stops.push({ storeId: id, schedule: '' });
+    done();
+  };
+  // Parada que no viene de ningún PDF: va siempre al punto elegido.
+  const addPlace = async (point, { name, address = '', cp = '', town }) => {
+    const location = { lat: point.lat, lng: point.lng };
+    let store = state.stores.find((s) => s.direct && coords(s.location ?? { lat: 0, lng: 0 }) === coords(location));
+    if (!store) {
+      store = {
+        id: newId(), name, address, cp, town, province: cp ? provinceOf(cp) : '', phones: [], aliases: [],
+        locked: ['name', 'address', 'cp', 'town', 'phones'], whatsapp: false, location, photo: null, notes: '', geo: null, direct: true,
+      };
+      state.stores.push(store);
+      await saveStore(store);
+    }
+    add(store.id);
+  };
+  const back = startPoint() && !route.returnToStart;
   sheet(
     `${sheetHead('Añadir parada')}
-    <button class="btn secondary" data-new>${icon.plus()} Tienda nueva</button>
-    ${free.length ? '<input data-filter placeholder="Buscar tienda o pueblo" autocomplete="off"><div class="results" data-results></div>' : ''}`,
+    ${back ? `<button class="btn secondary" data-back-home>${icon.pin()} Volver al almacén (última parada)</button>` : ''}
+    <form class="field-row" data-find><input name="q" data-filter placeholder="Tienda, pueblo o dirección" autocomplete="off" enterkeyhint="search"><button class="btn small primary">Buscar</button></form>
+    <div class="results" data-places></div>
+    <div class="results" data-results></div>
+    <button class="btn secondary" data-new>${icon.plus()} Tienda nueva</button>`,
     (w, close) => {
+      $('[data-back-home]', w)?.addEventListener('click', () => {
+        route.returnToStart = true;
+        close();
+        done();
+      });
       $('[data-new]', w).onclick = () => (close(), editSheet(null, (s) => add(s.id)));
+      const form = $('[data-find]', w);
       const filter = $('[data-filter]', w);
-      if (!filter) return;
+      const places = $('[data-places]', w);
       const list = () => {
         const q = norm(filter.value);
+        places.innerHTML = '';
         $('[data-results]', w).innerHTML = free
-          .filter((s) => norm(`${s.name} ${s.town}`).includes(q))
+          .filter((s) => norm(`${s.name} ${s.town} ${s.address}`).includes(q))
           .map((s) => `<button type="button" class="result" data-id="${s.id}">${esc(s.name)}<small>${esc(s.town)}</small></button>`)
           .join('');
         w.querySelectorAll('[data-results] [data-id]').forEach((b) => (b.onclick = () => (close(), add(b.dataset.id))));
       };
       filter.oninput = list;
       list();
+      const onMap = () =>
+        pickSheet(startPoint() ?? { lat: 37.33, lng: -5.95, zoom: 9 }, (p) => (close(), addPlace(p, { name: coords(p), town: 'Punto marcado' })));
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const q = filter.value.trim();
+        if (!q) return;
+        // También valen coordenadas o un enlace largo de Maps.
+        const typed = parseLocation(q);
+        if (!typed.error) return close(), addPlace(typed, { name: coords(typed), town: 'Punto marcado' });
+        places.innerHTML = '<p class="muted">Buscando direcciones…</p>';
+        let results;
+        try {
+          results = await searchPlaces(q);
+        } catch {
+          results = null;
+        }
+        places.innerHTML = `<h3>Direcciones</h3>${
+          results?.length
+            ? results.map((r, i) => `<button type="button" class="result" data-i="${i}">${esc(r.label)}<small>${esc(r.muni)}</small></button>`).join('')
+            : `<p class="muted">${results ? 'Sin resultados. Prueba con calle, número y pueblo.' : 'La búsqueda no está disponible ahora.'}</p>`
+        }<button type="button" class="btn link" data-on-map>Elegir en el mapa</button>`;
+        $('[data-on-map]', places).onclick = onMap;
+        places.querySelectorAll('[data-i]').forEach((b) => {
+          b.onclick = async () => {
+            const r = results[b.dataset.i];
+            const info = { name: r.street.split(',')[0] || r.label, address: r.street.split(',')[0], cp: r.cp.split(' ')[0], town: r.muni || 'Punto marcado' };
+            try {
+              const p = await placeCoords(r);
+              if (!p) throw new Error();
+              const ok = (point) => (close(), addPlace(point, info));
+              // Sin número de portal el punto es orientativo: se confirma en el mapa.
+              r.type === 'portal' ? ok(p) : pickSheet({ ...p, zoom: 16 }, ok, p);
+            } catch {
+              toast('No he podido obtener ese punto.');
+            }
+          };
+        });
+      };
     },
   );
 }
