@@ -126,6 +126,8 @@ input:not([type=checkbox]), textarea { font-size: 16px; }
 .level.hard { background: #f59300; }
 .level.very { background: #e0261c; }
 .level.unknown { background: #fff; box-shadow: 0 0 0 1px #9aa3b5; }
+.tag { display: flex; align-items: center; gap: 5px; font-size: 13px; color: var(--muted); }
+.tag .level { margin: 0; width: 11px; height: 11px; }
 .levels { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .levels button { display: flex; align-items: center; gap: 4px; justify-content: center; min-height: 44px; border-radius: 12px; background: #fff; border: 1.5px solid var(--line); font-weight: 600; font-size: 15px; }
 .levels button .level { margin: 0 4px 0 0; width: 13px; height: 13px; }
@@ -257,3 +259,4 @@ input[role=switch]:checked::after { transform: translateX(19px); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+.store textarea.notes { margin-bottom: 14px; }

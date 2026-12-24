@@ -336,6 +336,68 @@ async function mockNetwork(page, seen, down = false) {
     step('con mapa base: las 20 tiendas visibles en el mapa pequeño y en el grande');
     await online.close();
 
+    // Actualizar desde Ajustes sin perder datos: copia de la app en la que se publica otra versión.
+    {
+      const fs = require('fs');
+      const os = require('os');
+      const path = require('path');
+      const http = require('http');
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rumbo-'));
+      for (const f of ['index.html', 'sw.js', 'manifest.webmanifest', 'css', 'js', 'data', 'vendor', 'assets'])
+        fs.cpSync(path.join(__dirname, '..', f), path.join(dir, f), { recursive: true });
+      const types = { '.js': 'text/javascript', '.mjs': 'text/javascript', '.html': 'text/html', '.css': 'text/css', '.json': 'application/json' };
+      const server = http.createServer((q, r) => {
+        const name = q.url.split('?')[0];
+        fs.readFile(path.join(dir, name === '/' ? 'index.html' : name), (err, body) => {
+          if (err) return r.writeHead(404).end();
+          r.writeHead(200, { 'content-type': types[path.extname(name)] ?? (name === '/' ? 'text/html' : 'application/octet-stream'), 'cache-control': 'public, max-age=0, must-revalidate' });
+          r.end(body);
+        });
+      });
+      await new Promise((ok) => server.listen(4192, ok));
+      const installed = await browser.newContext({ ...iphone, locale: 'es-ES' });
+      const p4 = await installed.newPage();
+      await p4.route(/openfreemap|cartociudad|project-osrm/, (r) => r.abort());
+      await p4.goto('http://localhost:4192/');
+      await p4.locator('[data-pdf]').setInputFiles(pdf);
+      await p4.locator('[data-stops] li a').first().click();
+      await p4.locator('[data-level=very]').click();
+      await p4.locator('textarea').fill('Calle demasiado estrecha');
+      await p4.locator('textarea').blur();
+      await p4.evaluate(() => navigator.serviceWorker.ready);
+      await p4.goto('http://localhost:4192/#/ajustes');
+      await p4.locator('text=Versión 3').waitFor();
+      await p4.locator('[data-update]').click();
+      await p4.locator('text=Ya tienes la última versión.').waitFor();
+      for (const [file, from, to] of [['js/version.js', "'3'", "'99'"], ['sw.js', 'rumbo-3', 'rumbo-99']])
+        fs.writeFileSync(path.join(dir, file), fs.readFileSync(path.join(dir, file), 'utf8').replace(from, to));
+      await p4.locator('[data-update]').click();
+      await p4.locator('p.card', { hasText: 'Versión 99' }).waitFor({ timeout: 30000 });
+      assert.deepEqual(await p4.evaluate(() => caches.keys()), ['rumbo-99']);
+      await p4.goto('http://localhost:4192/#/');
+      await p4.locator('.route-card, a[href^="#/ruta/"]').first().click();
+      assert.ok((await p4.locator('[data-stops] li').first().textContent()).includes('Muy difícil'));
+      await p4.locator('[data-stops] li a').first().click();
+      assert.equal(await p4.locator('[data-level=very]').getAttribute('aria-pressed'), 'true');
+      assert.equal(await p4.locator('textarea').inputValue(), 'Calle demasiado estrecha');
+      // Otro PDF con las mismas tiendas: se recuperan.
+      await p4.goto('http://localhost:4192/#/');
+      await p4.locator('[data-pdf]').setInputFiles(pdf);
+      await p4.locator('[data-stops] li', { hasText: 'Muy difícil' }).waitFor();
+      // La ficha enseña la dificultad sin desplazarse.
+      await p4.locator('[data-stops] li a').first().click();
+      const box = await p4.locator('.levels').boundingBox();
+      assert.ok(box.y + box.height < p4.viewportSize().height, JSON.stringify(box));
+      if (process.env.SHOTS) await p4.screenshot({ path: `${process.env.SHOTS}/6-ficha-v3.png` });
+      await p4.goto('http://localhost:4192/#/');
+      await p4.locator('[data-pdf]').setInputFiles(pdf);
+      await p4.locator('[data-stops] li', { hasText: 'Muy difícil' }).waitFor();
+      if (process.env.SHOTS) await p4.screenshot({ path: `${process.env.SHOTS}/7-lista-v3.png` });
+      await installed.close();
+      server.close();
+      step('actualizar desde Ajustes conserva dificultad y observaciones, también con otro PDF');
+    }
+
     // Sin conexión y con los servicios caídos: importar, ordenar y enlazar.
     const offline = await browser.newContext({ ...iphone, locale: 'es-ES' });
     const p2 = await offline.newPage();

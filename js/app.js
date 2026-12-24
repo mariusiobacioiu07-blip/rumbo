@@ -4,6 +4,7 @@ import { parsePdf, resolveTown, provinceOf, parsePhones } from './parser.js';
 import { createRoute, mergeStore, newId, whatsappNumber, intlPhone, formatPhone, makeBackup, readBackup } from './model.js';
 import { routeLegs, legRange, linkMessage, listMessage, whatsappUrl, placeUrl, parseLocation, coords, streetViewUrl, streetViewEmbedUrl } from './maps.js';
 import { letter, legColor, pdfFromText } from './layout.js';
+import { APP_VERSION } from './version.js';
 import { geocodeAddress, searchPlaces, placeCoords, suggestOrder } from './geo.js';
 import { routeMap, pickerMap, sketch } from './map.js';
 import { icon } from './icons.js';
@@ -46,10 +47,12 @@ const LEVELS = [
   ['easy', 'Fácil', 'Descarga fácil'],
   ['hard', 'Complicada', 'Descarga complicada'],
   ['very', 'Muy difícil', 'Acceso muy difícil'],
-  ['', 'Sin saber', 'Dificultad desconocida'],
+  ['', 'Sin valorar', 'Descarga sin valorar'],
 ];
 const levelLabel = (s) => (LEVELS.find(([k]) => k === (s.difficulty ?? '')) ?? LEVELS[3])[2];
-const levelDot = (s) => (s.difficulty ? `<u class="level ${s.difficulty}" role="img" aria-label="${levelLabel(s)}"></u>` : '');
+const levelDot = (s) => `<u class="level ${s.difficulty || 'unknown'}" role="img" aria-label="${levelLabel(s)}"></u>`;
+/** En la lista: círculo y palabra. */
+const levelTag = (s) => `<span class="tag">${levelDot(s)}${LEVELS.find(([k]) => k === (s.difficulty ?? ''))[1]}</span>`;
 
 /** Cómo de fiable es la posición de una tienda. */
 function precision(s) {
@@ -537,7 +540,7 @@ function routeScreen(route) {
             const sch = route.stops.find((x) => x.storeId === s.id)?.schedule;
             return `<li class="swipe" data-id="${s.id}"><button class="swipe-del">Eliminar</button><div class="swipe-body">
               <span class="num" style="background:${legColor(legIndex(legs, i))}">${letter(i)}</span>
-              <a class="grow" href="#/tienda/${s.id}/${route.id}"><strong>${esc(s.town)}</strong><span class="muted">${esc(s.name)}${levelDot(s)}</span>${sch ? `<em class="badge">${esc(sch)}</em>` : ''}${s.review ? '<em class="badge warn">Revisar pueblo</em>' : ''}</a>
+              <a class="grow" href="#/tienda/${s.id}/${route.id}"><strong>${esc(s.town)}</strong><span class="muted">${esc(s.name)}</span>${levelTag(s)}${sch ? `<em class="badge">${esc(sch)}</em>` : ''}${s.review ? '<em class="badge warn">Revisar pueblo</em>' : ''}</a>
               <span class="grip" aria-label="Arrastrar">${icon.grip()}</span></div></li>`;
           })
           .join('')
@@ -845,6 +848,12 @@ function storeScreen(store, route) {
     <header class="nav tall"><a href="${route ? `#/ruta/${route.id}` : '#/tiendas'}" class="icon-btn" aria-label="Volver">${icon.back()}</a>
       <div><h1>${esc(store.name)}</h1><p class="muted">${esc(store.town)}${index >= 0 ? ` · Parada ${letter(index)}` : ''}</p></div>
       <button class="link" data-edit>Editar</button></header>
+    <h3>Dificultad de descarga</h3>
+    <div class="levels" role="group" aria-label="Dificultad de descarga">${LEVELS.map(
+      ([k, label]) => `<button data-level="${k}" aria-pressed="${(store.difficulty ?? '') === k}"><u class="level ${k || 'unknown'}"></u>${label}</button>`,
+    ).join('')}</div>
+    <h3>Observaciones</h3>
+    <textarea class="card notes" rows="2" placeholder="Aparcar 50 m más adelante, entrar de frente…">${esc(store.notes)}</textarea>
     ${
       store.photo
         ? `<button class="photo" data-photo aria-label="Foto de la descarga"><img src="${esc(store.photo)}" alt="Entrada de descarga"></button>`
@@ -866,18 +875,12 @@ function storeScreen(store, route) {
     </div>
     <h3>Calle y accesos</h3>
     <div data-street></div>
-    <h3>Descarga</h3>
-    <div class="levels" role="group" aria-label="Dificultad de descarga">${LEVELS.map(
-      ([k, label]) => `<button data-level="${k}" aria-pressed="${(store.difficulty ?? '') === k}"><u class="level ${k || 'unknown'}"></u>${label}</button>`,
-    ).join('')}</div>
     ${schedule ? `<h3>Horario</h3><p class="card pad">${esc(schedule)}</p>` : ''}
     <h3>Datos</h3>
     <dl class="card data">
       <div><dt>Dirección</dt><dd>${esc(address)}</dd></div>
       <div><dt>Teléfono</dt><dd>${store.phones.map((p) => `<a href="tel:+34${p}">${formatPhone(p)}</a>`).join('<br>') || '—'}</dd></div>
     </dl>
-    <h3>Notas</h3>
-    <textarea class="card notes" rows="3" placeholder="Puerta azul detrás de la nave…">${esc(store.notes)}</textarea>
   </main>`;
 
   $('[data-edit]').onclick = () => editSheet(store, render);
@@ -1027,6 +1030,47 @@ async function importBackup(file) {
   }
 }
 
+/** Versión publicada: sw.js no está en la caché, así que llega del servidor. */
+async function publishedVersion() {
+  const r = await fetch('sw.js', { cache: 'no-store' });
+  const version = r.ok && (await r.text()).match(/VERSION = 'rumbo-(\d+)'/)?.[1];
+  if (!version) throw new Error('sin versión');
+  return version;
+}
+
+const activated = (worker) =>
+  new Promise((resolve, reject) => {
+    const timer = setTimeout(reject, 60000);
+    const check = () => {
+      if (worker.state !== 'activated' && worker.state !== 'redundant') return;
+      clearTimeout(timer);
+      (worker.state === 'activated' ? resolve : reject)();
+    };
+    worker.addEventListener('statechange', check);
+    check();
+  });
+
+// Solo se renueva la app guardada; tiendas, rutas y ajustes (IndexedDB) no se tocan.
+async function checkUpdate(button) {
+  button.disabled = true;
+  try {
+    const latest = await publishedVersion();
+    if (latest === APP_VERSION) return toast('Ya tienes la última versión.');
+    toast(`Actualizando a la versión ${latest}…`);
+    const registration = await navigator.serviceWorker?.getRegistration();
+    if (registration) {
+      await registration.update();
+      const worker = registration.installing ?? registration.waiting;
+      if (worker) await activated(worker);
+    }
+    location.reload();
+  } catch {
+    toast('No se ha podido actualizar. Revisa la conexión e inténtalo de nuevo.');
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function settingsScreen() {
   const w = startPoint();
   app.innerHTML = `<main class="page">
@@ -1046,6 +1090,9 @@ function settingsScreen() {
     <p class="muted">Incluye teléfonos, ubicaciones, fotos y notas. Guárdala en un sitio privado.</p>
     <button class="btn secondary" data-export>Exportar copia</button>
     <label class="btn secondary">Importar copia<input type="file" accept="application/json,.json" hidden data-import></label>
+    <h3>Aplicación</h3>
+    <p class="card pad">Versión ${APP_VERSION}</p>
+    <button class="btn secondary" data-update>Buscar actualizaciones</button>
     <p class="muted small">El PDF se lee en el iPhone y no se envía. Para el mapa y el orden se consultan CartoCiudad (IGN), OSRM y OpenFreeMap solo con direcciones o coordenadas. Mapa © OpenStreetMap. Municipios: INE.</p>
   </main>`;
   $('[data-warehouse]').onclick = warehouseSheet;
@@ -1053,6 +1100,7 @@ function settingsScreen() {
   $('[data-compat]').onchange = (e) => ((state.settings.compat = e.target.checked), saveSettings());
   $('[data-export]').onclick = exportBackup;
   $('[data-help]').onclick = shortcutSheet;
+  $('[data-update]').onclick = (e) => checkUpdate(e.currentTarget);
   $('[data-key]').onchange = (e) => ((state.settings.googleKey = e.target.value.trim()), saveSettings());
   $('[data-import]').onchange = (e) => e.target.files[0] && importBackup(e.target.files[0]);
 }

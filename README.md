@@ -58,7 +58,8 @@ npm test        # lógica: lectura del PDF, memoria, enlaces, orden, copias
 npm run e2e     # recorrido en navegador (requiere Playwright instalado)
 ```
 
-Al publicar cambios, sube `VERSION` en `sw.js`.
+Se publica en Vercel desde `main`. Al publicar cambios, sube `VERSION` en `sw.js` y `APP_VERSION` en `js/version.js`
+(deben coincidir; la app usa ese número en ⚙ → Buscar actualizaciones).
 
 ## Créditos
 

@@ -241,3 +241,11 @@ test('la dificultad y las notas sobreviven a otro PDF', () => {
   assert.equal(stores[1].notes, 'Calle demasiado estrecha');
   assert.deepEqual(stores[1].location, { lat: 1, lng: 2 });
 });
+
+test('la versión que muestra la app es la que publica sw.js', async () => {
+  const { readFileSync } = await import('node:fs');
+  const sw = readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+  const { APP_VERSION } = await import('../js/version.js');
+  assert.ok(sw.includes(`const VERSION = 'rumbo-${APP_VERSION}';`));
+  assert.ok(sw.includes("'js/version.js'"));
+});

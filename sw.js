@@ -1,8 +1,8 @@
 // Guarda la app para que abra sin conexión. Sube VERSION con cada cambio publicado.
-const VERSION = 'rumbo-2';
+const VERSION = 'rumbo-3';
 const FILES = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'data/cp.json', 'assets/furgoneta.webp', 'assets/icon-192.png',
-  'js/app.js', 'js/db.js', 'js/geo.js', 'js/icons.js', 'js/layout.js', 'js/map.js', 'js/maps.js', 'js/model.js', 'js/parser.js', 'js/text.js',
+  'js/app.js', 'js/db.js', 'js/geo.js', 'js/icons.js', 'js/layout.js', 'js/map.js', 'js/maps.js', 'js/model.js', 'js/parser.js', 'js/text.js', 'js/version.js',
   'vendor/Sortable.min.js', 'vendor/pdf.min.mjs', 'vendor/pdf.worker.min.mjs', 'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css',
 ];
 
