@@ -48,3 +48,15 @@ export function buildPdf(content = pages) {
   pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
   return Buffer.from(pdf, 'latin1');
 }
+
+/** PDF inventado con n tiendas distintas, 9 por página. */
+export function manyStores(n) {
+  const towns = ['45600 TALAVERA DE LA', '13700 TOMELLOSO', '23400 UBEDA', '13600 ALCAZAR DE SAN', '23700 LINARES'];
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    if (i % 9 === 0) out.push([]);
+    const id = String(i + 1).padStart(3, '0');
+    out.at(-1).push(...header(97 + (i % 9) * 72, towns[i % towns.length], `TIENDA INVENTADA ${id} // 900 000 ${id} // CALLE SUPUESTA ${id}, ${i + 1} //`));
+  }
+  return out;
+}

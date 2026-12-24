@@ -2,7 +2,8 @@ import * as db from './db.js';
 import { esc, norm } from './text.js';
 import { parsePdf, resolveTown, provinceOf, parsePhones } from './parser.js';
 import { createRoute, mergeStore, newId, whatsappNumber, intlPhone, formatPhone, makeBackup, readBackup } from './model.js';
-import { routeLegs, linkMessage, listMessage, whatsappUrl, placeUrl, parseLocation, coords } from './maps.js';
+import { routeLegs, legRange, linkMessage, listMessage, whatsappUrl, placeUrl, parseLocation, coords, streetViewUrl, streetViewEmbedUrl } from './maps.js';
+import { letter, legColor, pdfFromText } from './layout.js';
 import { geocodeAddress, searchPlaces, placeCoords, suggestOrder } from './geo.js';
 import { routeMap, pickerMap, sketch } from './map.js';
 import { icon } from './icons.js';
@@ -41,10 +42,71 @@ const startPoint = () => {
   return w && Number.isFinite(w.lat) ? { lat: w.lat, lng: w.lng } : null;
 };
 
+const LEVELS = [
+  ['easy', 'Fácil', 'Descarga fácil'],
+  ['hard', 'Complicada', 'Descarga complicada'],
+  ['very', 'Muy difícil', 'Acceso muy difícil'],
+  ['', 'Sin saber', 'Dificultad desconocida'],
+];
+const levelLabel = (s) => (LEVELS.find(([k]) => k === (s.difficulty ?? '')) ?? LEVELS[3])[2];
+const levelDot = (s) => (s.difficulty ? `<u class="level ${s.difficulty}" role="img" aria-label="${levelLabel(s)}"></u>` : '');
+
+/** Cómo de fiable es la posición de una tienda. */
+function precision(s) {
+  if (s.location) return { approx: false, text: 'Punto de descarga guardado' };
+  if (s.geo && !s.geo.approx) return { approx: false, text: 'Dirección localizada' };
+  if (s.geo) return { approx: true, text: 'Aproximada: calle sin número' };
+  return { approx: true, text: 'Aproximada: centro del pueblo' };
+}
+
+const legsOf = (route, stores = routeStores(route)) =>
+  routeLegs({ stores, mode: route.mode, start: state.settings.warehouse, returnToStart: route.returnToStart, compat: state.settings.compat });
+
+const legIndex = (legs, stop) => Math.max(0, legs.findIndex((l) => l.idx.includes(stop)));
+
+/**
+ * Chinchetas y trazado por tramos. Con `picked`, solo llevan letra las tiendas ya
+ * elegidas y el trazado une únicamente esas.
+ */
+function mapData(route, { picked = null, selected = null } = {}) {
+  const stores = routeStores(route);
+  const legs = legsOf(route, stores);
+  const start = startPoint();
+  const points = stores.map(pointOf);
+  // La última parada de cada tramo es la salida del siguiente.
+  const joints = new Map(legs.slice(0, -1).map((l, i) => [l.idx.at(-1), legColor(i + 1)]));
+  const pins = [];
+  stores.forEach((s, i) => {
+    if (!points[i]) return;
+    const pending = picked && !picked.includes(s.id);
+    pins.push({
+      id: s.id, lat: points[i].lat, lng: points[i].lng, label: pending ? '' : letter(i), dim: pending,
+      color: pending ? null : legColor(legIndex(legs, i)), approx: precision(s).approx, level: s.difficulty,
+      joint: picked ? null : joints.get(i), selected: s.id === selected, title: `${s.name}, ${s.town}`,
+    });
+  });
+  if (start) pins.unshift({ id: 'start', ...start, start: true, color: legColor(0), title: 'Almacén' });
+
+  const lines = [];
+  let from = start;
+  if (picked) {
+    const chosen = picked.map((id) => points[stores.findIndex((s) => s.id === id)]).filter(Boolean);
+    lines.push({ color: legColor(0), points: [start, ...chosen].filter(Boolean) });
+  } else {
+    legs.forEach((l, i) => {
+      const part = [from, ...l.idx.map((k) => points[k]), l.back ? start : null].filter(Boolean);
+      lines.push({ color: legColor(i), points: part });
+      from = part.at(-1);
+    });
+  }
+  return { pins, lines, unlocated: stores.filter((_, i) => !points[i]) };
+}
+
 const geoKey = (s) => `${s.address}|${s.cp}|${s.town}`;
 
 /** Localiza en segundo plano las calles que faltan. Si no hay red, no pasa nada. */
 async function locate(stores, onChange) {
+  let failures = 0;
   for (const s of stores) {
     if (s.location || !s.address || s.geoTried === geoKey(s)) continue;
     try {
@@ -52,9 +114,10 @@ async function locate(stores, onChange) {
       s.geo = geo;
       s.geoTried = geoKey(s);
       await saveStore(s);
+      failures = 0;
       if (geo) onChange();
     } catch {
-      return;
+      if (++failures === 3) return;
     }
   }
 }
@@ -263,6 +326,45 @@ async function importPdf(file) {
   }
 }
 
+const SHORTCUT_STEPS = `<ol class="steps">
+  <li>Abre <strong>Atajos</strong>, toca <strong>+</strong> y ponle de nombre «PDF a Rumbo».</li>
+  <li>Toca <strong>ⓘ</strong> y activa <strong>Mostrar en hoja para compartir</strong>. En «Recibir», deja solo <strong>PDF</strong> y <strong>Archivos</strong>.</li>
+  <li>Añade la acción <strong>Codificar en base64</strong> sobre la «Entrada del atajo». En sus opciones, pon «Saltos de línea» en <strong>Ninguno</strong>.</li>
+  <li>Añade <strong>Copiar al portapapeles</strong> y activa <strong>Solo local</strong>.</li>
+  <li>Añade <strong>Mostrar notificación</strong>: «Listo, abre Rumbo».</li>
+</ol>
+<p class="muted">Uso: en WhatsApp abre el PDF → Compartir → «PDF a Rumbo» → abre Rumbo → «Pegar PDF de WhatsApp» → «Pegar».</p>`;
+
+const shortcutSheet = () => sheet(`${sheetHead('Atajo para WhatsApp')}${SHORTCUT_STEPS}`);
+
+function manualPasteSheet() {
+  sheet(
+    `${sheetHead('Pegar PDF de WhatsApp')}<p class="muted">No he encontrado un PDF en el portapapeles. Compártelo antes con el atajo, o mantén pulsado el recuadro y elige «Pegar».</p>
+    <textarea class="card notes" rows="3" data-paste></textarea><button class="btn link" data-help>Cómo crear el atajo</button>`,
+    (w, close) => {
+      $('[data-paste]', w).oninput = (e) => {
+        const bytes = pdfFromText(e.target.value);
+        if (bytes) (close(), importPdf(new Blob([bytes], { type: 'application/pdf' })));
+      };
+      $('[data-help]', w).onclick = () => (close(), shortcutSheet());
+    },
+  );
+}
+
+async function pasteImport() {
+  let text = '';
+  try {
+    text = await navigator.clipboard.readText();
+  } catch {
+    /* sin permiso: se pega a mano */
+  }
+  const bytes = pdfFromText(text);
+  if (!bytes) return manualPasteSheet();
+  // El documento no se queda en el portapapeles.
+  navigator.clipboard.writeText(' ').catch(() => {});
+  importPdf(new Blob([bytes], { type: 'application/pdf' }));
+}
+
 /* ---------- pantallas ---------- */
 
 const tabbar = (on) => `<nav class="tabs">
@@ -296,9 +398,11 @@ function homeScreen() {
     <h2 class="hero-title">Prepara tu ruta</h2>
     <img class="hero" src="assets/furgoneta.webp" alt="" width="1200" height="760">
     <label class="btn primary big">${icon.file()} Importar PDF<input type="file" accept="application/pdf,.pdf" hidden data-pdf></label>
+    <button class="btn link" data-paste>Pegar PDF de WhatsApp</button>
     ${last ? `<h3>Última ruta</h3>${routeCard(last)}` : ''}
   </main>${tabbar('home')}`;
   $('[data-pdf]').onchange = (e) => e.target.files[0] && importPdf(e.target.files[0]);
+  $('[data-paste]').onclick = pasteImport;
   cpTable().catch(() => {});
 }
 
@@ -377,7 +481,7 @@ function swipeable(root, onDelete) {
 function routeScreen(route) {
   app.innerHTML = `<main class="route">
     <header class="nav"><a href="#/" class="icon-btn" aria-label="Volver">${icon.back()}</a><h1>Mi ruta</h1><button class="icon-btn" data-list aria-label="Compartir la lista">${icon.share()}</button></header>
-    <div class="map" data-map></div>
+    <div class="map"><div class="map-box" data-map></div><a class="expand" href="#/mapa/${route.id}">Ampliar mapa</a></div>
     <section class="panel">
       <div class="panel-head"><h2 data-count></h2><div><button class="link" data-optimize>Proponer orden</button><button class="link" data-reverse>Invertir</button></div></div>
       <div class="options">
@@ -389,6 +493,7 @@ function routeScreen(route) {
       <div data-notices></div>
       <ol class="card stops" data-stops></ol>
       <button class="btn link" data-add>${icon.plus()} Añadir parada</button>
+      <div data-legs></div>
     </section>
     <div class="actions">
       <div data-open></div>
@@ -396,25 +501,19 @@ function routeScreen(route) {
     </div>
   </main>`;
 
-  const map = routeMap($('[data-map]'));
+  const map = routeMap($('[data-map]'), { pinSize: 24, padding: 22, covered: 20, onTap: () => go(`#/mapa/${route.id}`) });
   let alive = true;
   cleanup = () => ((alive = false), map.destroy());
 
   const refreshMap = () => {
     if (!alive) return;
-    const start = startPoint();
-    const pts = routeStores(route)
-      .map((s, i) => {
-        const p = pointOf(s);
-        return p && { ...p, label: i + 1 };
-      })
-      .filter(Boolean);
-    const lastTown = routeStores(route).at(-1)?.town;
-    if (pts.length) pts.at(-1).name = lastTown;
-    map.update(start ? [{ ...start, start: true }, ...pts] : pts, route.returnToStart && !!start);
+    const { pins, lines } = mapData(route);
+    map.update(pins, lines);
   };
 
+  // Los enlaces se regeneran y se guardan con cada cambio.
   const commit = () => {
+    route.legs = legsOf(route).map((l) => ({ url: l.url, idx: l.idx }));
     draw();
     return saveRoute(route);
   };
@@ -431,13 +530,14 @@ function routeScreen(route) {
     $('[data-notices]').innerHTML = notices.join('');
     $('[data-warehouse]')?.addEventListener('click', warehouseSheet);
 
+    const legs = legsOf(route, stores);
     $('[data-stops]').innerHTML = stores.length
       ? stores
           .map((s, i) => {
             const sch = route.stops.find((x) => x.storeId === s.id)?.schedule;
             return `<li class="swipe" data-id="${s.id}"><button class="swipe-del">Eliminar</button><div class="swipe-body">
-              <span class="num">${i + 1}</span>
-              <a class="grow" href="#/tienda/${s.id}/${route.id}"><strong>${esc(s.town)}</strong><span class="muted">${esc(s.name)}</span>${sch ? `<em class="badge">${esc(sch)}</em>` : ''}${s.review ? '<em class="badge warn">Revisar pueblo</em>' : ''}</a>
+              <span class="num" style="background:${legColor(legIndex(legs, i))}">${letter(i)}</span>
+              <a class="grow" href="#/tienda/${s.id}/${route.id}"><strong>${esc(s.town)}</strong><span class="muted">${esc(s.name)}${levelDot(s)}</span>${sch ? `<em class="badge">${esc(sch)}</em>` : ''}${s.review ? '<em class="badge warn">Revisar pueblo</em>' : ''}</a>
               <span class="grip" aria-label="Arrastrar">${icon.grip()}</span></div></li>`;
           })
           .join('')
@@ -449,7 +549,9 @@ function routeScreen(route) {
       toast('Parada eliminada', { label: 'Deshacer', run: () => ((route.stops = before), commit().then(refreshMap)) });
     });
 
-    const legs = routeLegs({ stores, mode: route.mode, start: state.settings.warehouse, returnToStart: route.returnToStart, compat: state.settings.compat });
+    const legLink = (l, i, cls) =>
+      `<a class="${cls}" target="_blank" rel="noopener noreferrer" href="${esc(l.url)}"><span class="swatch" style="background:${legColor(i)}"></span>Tramo ${i + 1} · ${legRange(l)}</a>`;
+    $('[data-legs]').innerHTML = legs.length > 1 ? `<h3>Tramos de Google Maps</h3><div class="card">${legs.map((l, i) => legLink(l, i, 'leg-row')).join('')}</div>` : '';
     const open = $('[data-open]');
     const send = $('[data-send]');
     const openLabel = `${icon.nav(26)} Abrir en Google Maps`;
@@ -459,16 +561,14 @@ function routeScreen(route) {
       send.innerHTML = `<button class="btn secondary" disabled>${sendLabel}</button>`;
       return;
     }
-    send.innerHTML = `<a class="btn secondary" target="_blank" rel="noopener noreferrer" href="${esc(whatsappUrl(linkMessage(route, legs), state.settings.warehousePhone && intlPhone(state.settings.warehousePhone)))}">${sendLabel}</a>`;
+    send.innerHTML = `<a class="btn secondary" target="_blank" rel="noopener noreferrer" href="${esc(whatsappUrl(linkMessage(route, legs, stores), state.settings.warehousePhone && intlPhone(state.settings.warehousePhone)))}">${sendLabel}</a>`;
     if (legs.length === 1) {
       open.innerHTML = `<a class="btn primary" target="_blank" rel="noopener noreferrer" href="${esc(legs[0].url)}">${openLabel}</a>`;
     } else {
       open.innerHTML = `<button class="btn primary">${openLabel} (${legs.length} tramos)</button>`;
       $('button', open).onclick = () =>
         sheet(
-          `${sheetHead('Elige el tramo')}${legs
-            .map((l, i) => `<a class="btn ${i ? 'secondary' : 'primary'}" target="_blank" rel="noopener noreferrer" href="${esc(l.url)}">Tramo ${i + 1} · ${plural(l.stops.length)}</a>`)
-            .join('')}`,
+          `${sheetHead('Elige el tramo')}${legs.map((l, i) => legLink(l, i, 'btn secondary')).join('')}`,
         );
     }
   };
@@ -526,11 +626,99 @@ function routeScreen(route) {
     }
   };
 
-  draw();
+  commit();
   cpTable()
     .then(() => {
       refreshMap();
       return locate(routeStores(route), refreshMap);
+    })
+    .catch(() => {});
+}
+
+function mapScreen(route) {
+  app.innerHTML = `<main class="fullmap">
+    <header class="nav"><a href="#/ruta/${route.id}" class="icon-btn" aria-label="Volver">${icon.back()}</a><h1 data-title></h1><span></span></header>
+    <div class="fullmap-box" data-map></div>
+    <section class="fullmap-panel" data-panel></section>
+  </main>`;
+  let alive = true;
+  let selected = null;
+  let picked = null; // ids en el orden en que se tocan las chinchetas
+  let original = null;
+
+  const ordered = () => {
+    const rest = original.filter((s) => !picked.includes(s.storeId));
+    return [...picked.map((id) => original.find((s) => s.storeId === id)), ...rest];
+  };
+  const save = () => {
+    route.legs = legsOf(route).map((l) => ({ url: l.url, idx: l.idx }));
+    return saveRoute(route);
+  };
+  const onTap = (id) => {
+    if (id === 'start') return;
+    if (picked) {
+      if (picked.includes(id)) return toast('Esa tienda ya tiene letra. Usa «Deshacer» para cambiarla.');
+      picked.push(id);
+      route.stops = ordered();
+      save();
+    } else selected = id;
+    draw();
+  };
+  const map = routeMap($('[data-map]'), { onTap, pinSize: 30, padding: 48 });
+  cleanup = () => ((alive = false), map.destroy());
+
+  const draw = () => {
+    if (!alive) return;
+    const stores = routeStores(route);
+    const { pins, lines, unlocated } = mapData(route, { picked, selected });
+    $('[data-title]').textContent = plural(stores.length);
+    map.update(pins, lines);
+    const panel = $('[data-panel]');
+    const loose = unlocated.length
+      ? `<p class="muted">Sin situar en el mapa:</p><div class="chips">${unlocated.map((s) => `<button data-pick="${s.id}">${esc(s.name)}</button>`).join('')}</div>`
+      : '';
+    if (picked) {
+      panel.innerHTML = `<p><strong>${picked.length} de ${stores.length}</strong> · Toca las tiendas en el orden que quieras</p>${loose}
+        <div class="tools"><button data-undo ${picked.length ? '' : 'disabled'}>Deshacer</button><button data-reset ${picked.length ? '' : 'disabled'}>Reiniciar</button><button data-invert>Invertir</button><button data-cancel>Cancelar</button></div>
+        <button class="btn primary" data-done>Listo</button>`;
+      $('[data-undo]', panel).onclick = () => (picked.pop(), (route.stops = ordered()), save(), draw());
+      $('[data-reset]', panel).onclick = () => ((picked = []), (route.stops = [...original]), save(), draw());
+      // Invierte lo ya elegido; sin nada elegido, la ruta entera.
+      $('[data-invert]', panel).onclick = () => {
+        if (picked.length) picked.reverse();
+        else original.reverse();
+        route.stops = ordered();
+        save();
+        draw();
+      };
+      $('[data-cancel]', panel).onclick = () => ((route.stops = before), (picked = null), save(), draw());
+      $('[data-done]', panel).onclick = () => ((picked = null), draw());
+    } else {
+      const i = stores.findIndex((s) => s.id === selected);
+      const s = stores[i];
+      panel.innerHTML = `${
+        s
+          ? `<a class="info" href="#/tienda/${s.id}/${route.id}"><span class="num" style="background:${legColor(legIndex(legsOf(route, stores), i))}">${letter(i)}</span><span class="grow"><strong>${esc(s.name)}</strong><span class="muted">${esc(s.town)} · ${precision(s).text}</span><span class="muted">${levelLabel(s)}${levelDot(s)}</span></span>${icon.chevron()}</a>`
+          : '<p class="muted">Toca una tienda para ver quién es. Los marcadores con borde discontinuo son posiciones aproximadas.</p>'
+      }${loose}<div class="tools"><button data-order ${stores.length > 1 ? '' : 'disabled'}>Ordenar tocando</button><button data-invert ${stores.length > 1 ? '' : 'disabled'}>Invertir</button></div>`;
+      $('[data-order]', panel).onclick = () => {
+        before = [...route.stops];
+        original = [...route.stops];
+        picked = [];
+        selected = null;
+        draw();
+      };
+      $('[data-invert]', panel).onclick = () => (route.stops.reverse(), save(), draw());
+    }
+    panel.querySelectorAll('[data-pick]').forEach((b) => (b.onclick = () => (picked ? onTap(b.dataset.pick) : go(`#/tienda/${b.dataset.pick}/${route.id}`))));
+  };
+  let before = null;
+
+  draw();
+  cpTable()
+    .then(() => {
+      draw();
+      return locate(routeStores(route), draw);
     })
     .catch(() => {});
 }
@@ -655,7 +843,7 @@ function storeScreen(store, route) {
   const note = store.notes.trim().split('\n')[0];
   app.innerHTML = `<main class="page store">
     <header class="nav tall"><a href="${route ? `#/ruta/${route.id}` : '#/tiendas'}" class="icon-btn" aria-label="Volver">${icon.back()}</a>
-      <div><h1>${esc(store.name)}</h1><p class="muted">${esc(store.town)}${index >= 0 ? ` · Parada ${index + 1}` : ''}</p></div>
+      <div><h1>${esc(store.name)}</h1><p class="muted">${esc(store.town)}${index >= 0 ? ` · Parada ${letter(index)}` : ''}</p></div>
       <button class="link" data-edit>Editar</button></header>
     ${
       store.photo
@@ -676,6 +864,12 @@ function storeScreen(store, route) {
       }
       ${wa ? `<a class="btn whatsapp" target="_blank" rel="noopener noreferrer" href="https://wa.me/${intlPhone(wa)}">${icon.whatsapp()} WhatsApp</a>` : ''}
     </div>
+    <h3>Calle y accesos</h3>
+    <div data-street></div>
+    <h3>Descarga</h3>
+    <div class="levels" role="group" aria-label="Dificultad de descarga">${LEVELS.map(
+      ([k, label]) => `<button data-level="${k}" aria-pressed="${(store.difficulty ?? '') === k}"><u class="level ${k || 'unknown'}"></u>${label}</button>`,
+    ).join('')}</div>
     ${schedule ? `<h3>Horario</h3><p class="card pad">${esc(schedule)}</p>` : ''}
     <h3>Datos</h3>
     <dl class="card data">
@@ -687,6 +881,29 @@ function storeScreen(store, route) {
   </main>`;
 
   $('[data-edit]').onclick = () => editSheet(store, render);
+  app.querySelectorAll('[data-level]').forEach((b) => {
+    b.onclick = () => {
+      store.difficulty = b.dataset.level || null;
+      saveStore(store);
+      app.querySelectorAll('[data-level]').forEach((x) => x.setAttribute('aria-pressed', x === b));
+    };
+  });
+  // Street View: en el punto de descarga guardado; si no, en la dirección localizada.
+  const streetView = () => {
+    const box = $('[data-street]');
+    const point = store.location ?? store.geo;
+    if (!point) {
+      box.innerHTML = '<p class="card pad muted">Guarda la ubicación de descarga para ver Street View en ese punto.</p>';
+      return;
+    }
+    const approx = precision(store).approx ? '<p class="muted">Posición aproximada: guarda la descarga para afinar.</p>' : '';
+    const key = state.settings.googleKey;
+    box.innerHTML = `${key ? '<button class="btn secondary" data-embed>Ver Street View aquí</button>' : ''}<a class="btn secondary" target="_blank" rel="noopener noreferrer" href="${esc(streetViewUrl(point))}">Abrir Street View</a>${approx}`;
+    $('[data-embed]')?.addEventListener('click', () => {
+      box.innerHTML = `<iframe class="street" title="Street View" allowfullscreen referrerpolicy="origin" src="${esc(streetViewEmbedUrl(point, key))}"></iframe><a class="btn link" target="_blank" rel="noopener noreferrer" href="${esc(streetViewUrl(point))}">Abrir en Google Maps</a>`;
+    });
+  };
+  streetView();
   let timer;
   const notes = $('textarea');
   const saveNotes = () => {
@@ -746,7 +963,9 @@ function storeScreen(store, route) {
         render();
       },
     });
-  cpTable().catch(() => {});
+  cpTable()
+    .then(() => locate([store], streetView))
+    .catch(() => {});
 }
 
 function storesScreen() {
@@ -818,6 +1037,11 @@ function settingsScreen() {
     <input class="card pad wide" inputmode="tel" placeholder="Opcional: se abrirá su chat" value="${esc(state.settings.warehousePhone)}" data-phone>
     <h3>Google Maps</h3>
     <label class="card pad switch-row"><span>Modo compatible<small>4 paradas por tramo en lugar de 9</small></span><input type="checkbox" role="switch" data-compat ${state.settings.compat ? 'checked' : ''}></label>
+    <h3>WhatsApp → Rumbo</h3>
+    <button class="btn secondary" data-help>Cómo crear el atajo</button>
+    <h3>Street View dentro de la ficha</h3>
+    <input class="card pad wide" placeholder="Clave de Google (opcional)" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(state.settings.googleKey ?? '')}" data-key>
+    <p class="muted">Sin clave, «Abrir Street View» funciona igual y es gratis.</p>
     <h3>Copia de seguridad</h3>
     <p class="muted">Incluye teléfonos, ubicaciones, fotos y notas. Guárdala en un sitio privado.</p>
     <button class="btn secondary" data-export>Exportar copia</button>
@@ -828,6 +1052,8 @@ function settingsScreen() {
   $('[data-phone]').onchange = (e) => ((state.settings.warehousePhone = e.target.value.trim()), saveSettings());
   $('[data-compat]').onchange = (e) => ((state.settings.compat = e.target.checked), saveSettings());
   $('[data-export]').onclick = exportBackup;
+  $('[data-help]').onclick = shortcutSheet;
+  $('[data-key]').onchange = (e) => ((state.settings.googleKey = e.target.value.trim()), saveSettings());
   $('[data-import]').onchange = (e) => e.target.files[0] && importBackup(e.target.files[0]);
 }
 
@@ -840,6 +1066,7 @@ function render() {
   const [, page = '', id, extra] = location.hash.split('/');
   window.scrollTo(0, 0);
   if (page === 'ruta' && routeById(id)) return routeScreen(routeById(id));
+  if (page === 'mapa' && routeById(id)) return mapScreen(routeById(id));
   if (page === 'tienda' && storeById(id)) return storeScreen(storeById(id), routeById(extra));
   if (page === 'rutas') return routesScreen();
   if (page === 'tiendas') return storesScreen();

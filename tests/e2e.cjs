@@ -29,7 +29,7 @@ async function mockNetwork(page, seen, down = false) {
 }
 
 (async () => {
-  const { buildPdf } = await import('./fixture.mjs');
+  const { buildPdf, manyStores } = await import('./fixture.mjs');
   const server = spawn('python3', ['-m', 'http.server', String(PORT)], { cwd: ROOT, stdio: 'ignore' });
   await new Promise((r) => setTimeout(r, 700));
   const browser = await chromium.launch();
@@ -208,6 +208,133 @@ async function mockNetwork(page, seen, down = false) {
     step('a los servicios externos no salen nombres, teléfonos ni notas');
     assert.deepEqual(errors, []);
     step('sin errores de consola ni de política de seguridad');
+
+    // Ruta larga: todas las tiendas en el mapa, orden tocando, tramos y mensaje.
+    await page.goto(`${BASE}#/ajustes`);
+    await page.locator('[data-compat]').uncheck();
+    await page.goto(`${BASE}#/`);
+    await page.locator('[data-pdf]').setInputFiles({ ...pdf, buffer: buildPdf(manyStores(20)) });
+    await page.locator('[data-stops] li[data-id]').nth(19).waitFor();
+    assert.deepEqual((await page.locator('[data-stops] .num').allTextContents()).slice(17), ['R', 'S', 'T']);
+    assert.equal(await page.locator('.leg-row').count(), 3);
+    const message = new URL(await page.locator('[data-send] a').getAttribute('href')).searchParams.get('text');
+    for (const href of await page.locator('.leg-row').evaluateAll((l) => l.map((a) => a.href))) assert.ok(message.includes(href));
+    assert.ok(message.includes('\nA. ') && message.includes('\nT. '));
+    console.log('  longitud del enlace de WhatsApp con 20 tiendas:', (await page.locator('[data-send] a').getAttribute('href')).length);
+    step('20 tiendas: letras A…T, tres tramos y un único mensaje');
+
+    await page.locator('.expand').click();
+    const pins = page.locator('.fullmap .marker:not(.marker-start)');
+    await pins.nth(19).waitFor({ timeout: 20000 });
+    await page.waitForTimeout(500);
+    const centers = await pins.evaluateAll((l) => l.map((e) => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }));
+    for (let i = 0; i < centers.length; i++)
+      for (let j = i + 1; j < centers.length; j++) assert.ok(Math.hypot(centers[i][0] - centers[j][0], centers[i][1] - centers[j][1]) > 24, 'marcadores tapados');
+    await pins.nth(4).click();
+    await page.locator('.fullmap-panel .info').waitFor();
+    step('mapa completo: 20 marcadores separados y ficha al pulsar');
+
+    const ids = await pins.evaluateAll((l) => l.map((e) => e.dataset.id));
+    const tap = (i) => page.locator(`.fullmap .marker[data-id="${ids[i]}"]`).click();
+    const label = (i) => page.locator(`.fullmap .marker[data-id="${ids[i]}"] i`).textContent();
+    await page.getByRole('button', { name: 'Ordenar tocando' }).click();
+    assert.equal(await label(0), '');
+    await tap(7); await tap(3); await tap(12);
+    assert.deepEqual([await label(7), await label(3), await label(12)], ['A', 'B', 'C']);
+    await page.locator('[data-invert]').click();
+    assert.deepEqual([await label(12), await label(3), await label(7)], ['A', 'B', 'C']);
+    await page.locator('[data-undo]').click();
+    assert.equal(await label(7), '');
+    await page.locator('[data-reset]').click();
+    assert.equal(await label(12), '');
+    await tap(19); await tap(18);
+    await shot('4-mapa-completo');
+    await page.locator('[data-done]').click();
+    assert.equal(await label(19), 'A');
+    assert.equal(await label(0), 'C');
+    assert.equal(await pins.count(), 20);
+    await page.getByRole('button', { name: 'Ordenar tocando' }).click();
+    await tap(5);
+    await page.locator('[data-cancel]').click();
+    assert.equal(await label(19), 'A');
+    await page.locator('.fullmap .nav a').click();
+    await page.locator('[data-stops] li[data-id]').nth(19).waitFor();
+    assert.equal((await page.locator('[data-stops] li strong').count()), 20);
+    assert.ok((await page.locator('[data-stops] li').first().textContent()).includes('020'));
+    step('ordenar tocando: deshacer, reiniciar, invertir, cancelar y guardar');
+
+    await page.locator('[data-stops] li a').first().click();
+    await page.locator('[data-level=hard]').click();
+    await page.locator('textarea').fill('Entrar de frente');
+    await page.locator('textarea').blur();
+    await page.locator('[data-location]').click();
+    await page.locator('[data-coords] input').fill('38.5, -3.5');
+    await page.locator('[data-coords] button').click();
+    const street = page.getByRole('link', { name: 'Abrir Street View' });
+    await street.waitFor();
+    assert.ok((await street.getAttribute('href')).includes('map_action=pano&viewpoint=38.500000%2C-3.500000'));
+    assert.equal(await page.locator('[data-embed]').count(), 0);
+    await page.goto(`${BASE}#/ajustes`);
+    await page.locator('[data-key]').fill('CLAVE-DE-PRUEBA');
+    await page.locator('[data-key]').blur();
+    await page.route(/google\.com\/maps\/embed/, (r) => r.fulfill({ body: '<p>street</p>', contentType: 'text/html' }));
+    await page.goBack();
+    await page.locator('[data-embed]').click();
+    assert.ok((await page.locator('iframe.street').getAttribute('src')).includes('key=CLAVE-DE-PRUEBA&location=38.500000%2C-3.500000'));
+    assert.equal(await page.locator('[data-level=hard]').getAttribute('aria-pressed'), 'true');
+    await page.evaluate(() => scrollTo(0, 0));
+    await shot('5-ficha-nueva');
+    step('ficha: dificultad, notas y Street View con y sin clave');
+
+    await page.goto(`${BASE}#/`);
+    const b64 = buildPdf().toString('base64');
+    await page.evaluate((t) => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => t, writeText: async (v) => (window.cleared = v) } }), b64);
+    await page.locator('[data-paste]').click();
+    await page.locator('[data-stops] li[data-id]').nth(4).waitFor();
+    assert.equal(await page.locator('[data-stops] li[data-id]').count(), 5);
+    assert.equal(await page.evaluate(() => window.cleared), ' ');
+    await page.goto(`${BASE}#/`);
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { readText: async () => { throw new Error('no'); } } }));
+    await page.locator('[data-paste]').click();
+    await page.locator('[data-paste]:is(textarea)').fill(b64);
+    await page.locator('[data-stops] li[data-id]').nth(4).waitFor();
+    step('importar desde el portapapeles, automático y pegando a mano');
+    assert.deepEqual(errors, []);
+
+    // Con mapa base cargado (estilo mínimo simulado): los marcadores deben verse.
+    const online = await browser.newContext({ ...iphone, locale: 'es-ES', serviceWorkers: 'block' });
+    const p3 = await online.newPage();
+    await p3.route(/openfreemap/, (r) => r.fulfill({ json: { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#e8f1e4' } }] }, headers: { 'access-control-allow-origin': '*' } }));
+    await p3.route(/cartociudad|project-osrm/, (r) => r.abort());
+    await p3.goto(BASE);
+    await p3.locator('[data-pdf]').setInputFiles({ ...pdf, buffer: buildPdf(manyStores(20)) });
+    const visible = async (scope) => {
+      await p3.locator(`${scope} .maplibregl-marker`).nth(19).waitFor();
+      await p3.waitForTimeout(600);
+      return p3.evaluate((sel) => {
+        const rect = document.querySelector(`${sel} .stage`).getBoundingClientRect();
+        // En el mapa pequeño, la hoja de paradas tapa los 20 px de abajo.
+        const box = { x: rect.x, y: rect.y, right: rect.right, bottom: rect.bottom - (sel === '.map' ? 20 : 0), height: rect.height };
+        const inside = [...document.querySelectorAll(`${sel} .marker:not(.marker-start)`)].filter((m) => {
+          const r = m.getBoundingClientRect();
+          const x = r.x + r.width / 2;
+          const y = r.y + r.height / 2;
+          return x >= box.x && x <= box.right && y >= box.y && y <= box.bottom;
+        });
+        return { height: box.height, inside: inside.length };
+      }, scope);
+    };
+    await p3.locator('.map .stage[data-route=ready]').waitFor({ timeout: 10000 });
+    const mini = await visible('.map');
+    assert.ok(mini.height > 150 && mini.inside === 20, JSON.stringify(mini));
+    await p3.locator('.expand').click();
+    await p3.locator('.fullmap .stage[data-route=ready]').waitFor({ timeout: 10000 });
+    const full = await visible('.fullmap');
+    assert.ok(full.height > 350 && full.inside === 20, JSON.stringify(full));
+    await p3.locator('.fullmap .marker:not(.marker-start)').nth(3).click();
+    await p3.locator('.fullmap-panel .info').waitFor();
+    step('con mapa base: las 20 tiendas visibles en el mapa pequeño y en el grande');
+    await online.close();
 
     // Sin conexión y con los servicios caídos: importar, ordenar y enlazar.
     const offline = await browser.newContext({ ...iphone, locale: 'es-ES' });

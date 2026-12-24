@@ -6,7 +6,9 @@ import { parsePdf, parsePhones, resolveTown, sameStore } from '../js/parser.js';
 import { createRoute, mergeStore, whatsappNumber, intlPhone, makeBackup, readBackup } from '../js/model.js';
 import { mapPoints, routeLegs, parseLocation, linkMessage, listMessage } from '../js/maps.js';
 import { solveOrder, geocodeAddress, geomPoint } from '../js/geo.js';
-import { buildPdf } from './fixture.mjs';
+import { buildPdf, manyStores } from './fixture.mjs';
+import { letter, spread, pdfFromText, LEG_COLORS } from '../js/layout.js';
+import { legRange, streetViewUrl, MAX_URL } from '../js/maps.js';
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('../vendor/pdf.worker.min.mjs', import.meta.url).href;
 const cp = JSON.parse(readFileSync(new URL('../data/cp.json', import.meta.url)));
@@ -111,9 +113,9 @@ test('la ubicación guardada manda en direcciones y los textos para compartir', 
   const stores = [s('Olivares', 'A', { location: { lat: 37.5, lng: -6.2 } })];
   assert.equal(mapPoints(stores, 'addresses')[0].q, '37.500000,-6.200000');
   const route = { createdAt: '2026-12-24T10:00:00Z', stops: [{ storeId: 'A', schedule: 'Mañana' }] };
-  assert.match(listMessage(route, stores), /1\. Olivares – A \(Mañana\)/);
+  assert.match(listMessage(route, stores), /A\. Olivares – A \(Mañana\)/);
   const legs = routeLegs({ stores, mode: 'towns' });
-  assert.ok(linkMessage(route, legs).includes(legs[0].url));
+  assert.ok(linkMessage(route, legs, stores).includes(legs[0].url));
 });
 
 test('coordenadas y enlaces de Google Maps', () => {
@@ -156,4 +158,86 @@ test('copia de seguridad: ida y vuelta, y rechazo de archivos ajenos', () => {
   assert.equal(back.settings.compat, true);
   assert.throws(() => readBackup('{"a":1}'));
   assert.throws(() => readBackup('hola'));
+});
+
+test('letras: la primera tienda es A y sigue más allá de la Z', () => {
+  assert.deepEqual([0, 1, 19, 25, 26].map(letter), ['A', 'B', 'T', 'Z', 'AA']);
+});
+
+for (const n of [6, 9, 10, 15, 20]) {
+  test(`ruta de ${n} tiendas: ninguna desaparece, se respeta el orden y los tramos se encadenan`, async () => {
+    const { stores: read, unreadable } = await parsePdf(pdfjs, new Uint8Array(buildPdf(manyStores(n))), cp);
+    assert.equal(unreadable, 0);
+    assert.equal(read.length, n);
+    const stores = [];
+    const { route } = createRoute(stores, read);
+    const ordered = route.stops.map((x) => stores.find((s) => s.id === x.storeId)).reverse();
+    for (const mode of ['towns', 'addresses', 'auto'])
+      for (const compat of [false, true]) {
+        const legs = routeLegs({ stores: ordered, mode, start: { lat: 39, lng: -4 }, returnToStart: false, compat });
+        assert.deepEqual(legs.flatMap((l) => l.idx), [...Array(n).keys()], `${mode} ${compat}`);
+        legs.forEach((l, i) => {
+          assert.ok(l.stops.length <= (compat ? 4 : 9));
+          assert.ok(l.url.length <= MAX_URL);
+          if (i) assert.equal(l.origin, legs[i - 1].stops.at(-1));
+        });
+      }
+    const legs = routeLegs({ stores: ordered, mode: 'addresses', start: { lat: 39, lng: -4 } });
+    assert.equal(legs.length, Math.ceil(n / 9));
+    const message = linkMessage(route, legs, ordered);
+    legs.forEach((l) => assert.ok(message.includes(l.url)));
+    ordered.forEach((s, i) => assert.ok(message.includes(`\n${letter(i)}. ${s.town} – ${s.name}`)));
+  });
+}
+
+test('15 puntos contando el almacén: del 1 al 10 y del 10 al 15', () => {
+  const stores = Array.from({ length: 14 }, (_, i) => s(`Pueblo ${i}`, `Calle ${i}`));
+  const legs = routeLegs({ stores, mode: 'addresses', start: { lat: 39, lng: -4 } });
+  assert.deepEqual(legs.map((l) => 1 + l.stops.length), [10, 6]);
+  assert.equal(legs[1].origin, legs[0].stops.at(-1));
+  assert.deepEqual(legs.map(legRange), ['paradas A–I', 'paradas J–N']);
+});
+
+test('los marcadores se separan aunque coincidan; la salida no se mueve', () => {
+  const points = [...Array.from({ length: 20 }, () => ({ x: 100, y: 100 })), { x: 100, y: 100, fixed: true }];
+  const out = spread(points, 32).map((o, i) => [points[i].x + o.dx, points[i].y + o.dy]);
+  assert.deepEqual(out.at(-1), [100, 100]);
+  for (let i = 0; i < out.length; i++)
+    for (let j = i + 1; j < out.length; j++) assert.ok(Math.hypot(out[i][0] - out[j][0], out[i][1] - out[j][1]) > 26, `${i}-${j}`);
+});
+
+test('al separarlos, los marcadores no se salen del mapa', () => {
+  const points = Array.from({ length: 20 }, (_, i) => ({ x: i % 2 ? 358 : 2, y: i % 4 < 2 ? 4 : 168 }));
+  spread(points, 26, { w: 360, h: 172 }).forEach((o, i) => {
+    const x = points[i].x + o.dx;
+    const y = points[i].y + o.dy;
+    assert.ok(x >= 13 && x <= 347 && y >= 13 && y <= 159, `${i}: ${x},${y}`);
+  });
+});
+
+test('portapapeles: solo acepta un PDF en base64', () => {
+  const pdf = buildPdf();
+  const text = pdf.toString('base64').replace(/(.{76})/g, '$1\r\n');
+  assert.deepEqual(Buffer.from(pdfFromText(text)), pdf);
+  assert.equal(pdfFromText('hola'), null);
+  assert.equal(pdfFromText(''), null);
+  assert.equal(pdfFromText('JVBERi!!'), null);
+});
+
+test('Street View y colores de tramo sin verde, naranja ni rojo', () => {
+  assert.equal(new URL(streetViewUrl({ lat: 37.1, lng: -6.2 })).searchParams.get('viewpoint'), '37.100000,-6.200000');
+  for (const c of LEG_COLORS) {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+    assert.ok(!(g > r + 40 && g > b + 20) && !(r > 200 && b < 80), c);
+  }
+});
+
+test('la dificultad y las notas sobreviven a otro PDF', () => {
+  const stores = [];
+  createRoute(stores, parsed.stores);
+  Object.assign(stores[1], { difficulty: 'very', notes: 'Calle demasiado estrecha', location: { lat: 1, lng: 2 } });
+  createRoute(stores, parsed.stores);
+  assert.equal(stores[1].difficulty, 'very');
+  assert.equal(stores[1].notes, 'Calle demasiado estrecha');
+  assert.deepEqual(stores[1].location, { lat: 1, lng: 2 });
 });

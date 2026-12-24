@@ -1,5 +1,6 @@
 // Enlaces de Google Maps y textos para compartir. Sin DOM.
 import { norm } from './text.js';
+import { letter } from './layout.js';
 
 export const MAX_PER_LEG = 9;
 export const MAX_PER_LEG_COMPAT = 4;
@@ -16,7 +17,7 @@ export const storeQuery = (s) => (s.location ? coords(s.location) : addressQuery
 const townKey = (s) => norm(`${s.town} ${s.province}`);
 
 /**
- * Puntos de Maps en el orden de la ruta.
+ * Puntos de Maps en el orden de la ruta. Cada uno recuerda qué paradas cubre (idx).
  * towns: una parada por cada tramo de tiendas CONSECUTIVAS del mismo pueblo.
  * auto: pueblo si solo hay una tienda allí en toda la ruta; si hay varias, cada dirección.
  */
@@ -24,11 +25,12 @@ export function mapPoints(stores, mode) {
   const count = new Map();
   for (const s of stores) count.set(townKey(s), (count.get(townKey(s)) ?? 0) + 1);
   const out = [];
-  for (const s of stores) {
+  stores.forEach((s, i) => {
     const byTown = mode === 'towns' || (mode === 'auto' && count.get(townKey(s)) === 1);
     const q = byTown ? townQuery(s) : storeQuery(s);
-    if (out.at(-1)?.q !== q) out.push({ q });
-  }
+    if (out.at(-1)?.q === q) out.at(-1).idx.push(i);
+    else out.push({ q, idx: [i] });
+  });
   return out;
 }
 
@@ -49,38 +51,64 @@ export function dirUrl({ origin, stops }) {
   return url;
 }
 
-/** Divide la ruta en tramos; cada uno empieza donde acabó el anterior. */
+export const MAX_URL = 2048;
+
+/**
+ * Divide la ruta en tramos; cada uno empieza donde acabó el anterior.
+ * stops: destinos del enlace; idx: paradas de la lista que cubre el tramo.
+ */
 export function routeLegs({ stores, mode, start, returnToStart, compat }) {
-  const points = mapPoints(stores, mode).map((p) => p.q);
+  const points = mapPoints(stores, mode);
   if (!points.length) return [];
   const origin = originQuery(start);
-  if (returnToStart && origin) points.push(origin);
+  if (returnToStart && origin) points.push({ q: origin, idx: [], back: true });
   const max = compat ? MAX_PER_LEG_COMPAT : MAX_PER_LEG;
   const legs = [];
   let from = origin;
-  for (let i = 0; i < points.length; i += max) {
-    const stops = points.slice(i, i + max);
-    legs.push({ url: dirUrl({ origin: from, stops }), origin: from, stops });
+  for (let i = 0; i < points.length; ) {
+    let part = points.slice(i, i + max);
+    // Con direcciones muy largas el tramo se acorta para no pasar del límite de Google.
+    while (part.length > 1 && dirUrl({ origin: from, stops: part.map((p) => p.q) }).length > MAX_URL) part = part.slice(0, -1);
+    const stops = part.map((p) => p.q);
+    legs.push({ url: dirUrl({ origin: from, stops }), origin: from, stops, idx: part.flatMap((p) => p.idx), back: part.some((p) => p.back) });
     from = stops.at(-1);
+    i += part.length;
   }
   return legs;
 }
 
+/** «paradas 10–14», según la numeración de la lista. */
+export function legRange(leg) {
+  if (!leg.idx.length) return 'regreso al almacén';
+  const a = letter(leg.idx[0]);
+  const b = letter(leg.idx.at(-1));
+  return `${a === b ? `parada ${a}` : `paradas ${a}–${b}`}${leg.back ? ' y regreso' : ''}`;
+}
+
 const dateLabel = (iso) => new Date(iso).toLocaleDateString('es-ES', { day: 'numeric', month: 'long' });
 
-export function linkMessage(route, legs) {
-  const head = `Ruta ${dateLabel(route.createdAt)}`;
-  if (legs.length === 1) return `${head}\n${legs[0].url}`;
-  return [head, ...legs.map((l, i) => `Tramo ${i + 1}: ${l.url}`)].join('\n\n');
+const numbered = (route, stores) =>
+  stores
+    .map((s, i) => {
+      const sch = route.stops.find((x) => x.storeId === s.id)?.schedule;
+      return `${letter(i)}. ${s.town} – ${s.name}${sch ? ` (${sch})` : ''}`;
+    })
+    .join('\n');
+
+/** Mensaje único para el almacén: todos los enlaces y la lista numerada. */
+export function linkMessage(route, legs, stores) {
+  const links = legs.length === 1 ? legs[0].url : legs.map((l, i) => `Tramo ${i + 1} (${legRange(l)}):\n${l.url}`).join('\n\n');
+  return `Ruta ${dateLabel(route.createdAt)}\n\n${links}\n\n${numbered(route, stores)}`;
 }
 
-export function listMessage(route, stores) {
-  const lines = stores.map((s, i) => {
-    const sch = route.stops.find((x) => x.storeId === s.id)?.schedule;
-    return `${i + 1}. ${s.town} – ${s.name}${sch ? ` (${sch})` : ''}`;
-  });
-  return `Ruta ${dateLabel(route.createdAt)}\n${lines.join('\n')}`;
-}
+export const listMessage = (route, stores) => `Ruta ${dateLabel(route.createdAt)}\n${numbered(route, stores)}`;
+
+/** Street View gratuito (sin clave): abre Google Maps en ese punto. */
+export const streetViewUrl = (p) => `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${encodeURIComponent(coords(p))}`;
+
+/** Street View dentro de la app: Maps Embed API, con la clave propia del usuario. */
+export const streetViewEmbedUrl = (p, key) =>
+  `https://www.google.com/maps/embed/v1/streetview?key=${encodeURIComponent(key)}&location=${encodeURIComponent(coords(p))}`;
 
 export const whatsappUrl = (text, phone) =>
   `https://wa.me/${phone ?? ''}?text=${encodeURIComponent(text)}`;
