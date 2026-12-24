@@ -1,0 +1,4 @@
+node_modules/
+# Nunca subir documentos ni copias de seguridad reales.
+*.pdf
+rumbo-copia-*.json

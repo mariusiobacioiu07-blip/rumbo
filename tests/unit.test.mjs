@@ -1,0 +1,159 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import * as pdfjs from '../vendor/pdf.min.mjs';
+import { parsePdf, parsePhones, resolveTown, sameStore } from '../js/parser.js';
+import { createRoute, mergeStore, whatsappNumber, intlPhone, makeBackup, readBackup } from '../js/model.js';
+import { mapPoints, routeLegs, parseLocation, linkMessage, listMessage } from '../js/maps.js';
+import { solveOrder, geocodeAddress, geomPoint } from '../js/geo.js';
+import { buildPdf } from './fixture.mjs';
+
+pdfjs.GlobalWorkerOptions.workerSrc = new URL('../vendor/pdf.worker.min.mjs', import.meta.url).href;
+const cp = JSON.parse(readFileSync(new URL('../data/cp.json', import.meta.url)));
+const parsed = await parsePdf(pdfjs, new Uint8Array(buildPdf()), cp);
+
+test('extrae cada tienda una vez y completa pueblo y provincia', () => {
+  assert.equal(parsed.unreadable, 0);
+  assert.deepEqual(parsed.stores.map((s) => `${s.cp} ${s.town} (${s.province})`), [
+    '45600 Talavera de la Reina (Toledo)', '13700 Tomelloso (Ciudad Real)', '23400 Úbeda (Jaén)',
+    '45600 Talavera de la Reina (Toledo)', '13600 Alcázar de San Juan (Ciudad Real)',
+  ]);
+  const [bazar, olivares, , casa] = parsed.stores;
+  assert.equal(bazar.name, 'Bazar Ejemplo, S.A.');
+  assert.equal(bazar.address, 'Maestra Inventada Rosa Gonzalez, Nº 3');
+  assert.deepEqual(bazar.phones, ['925000001']);
+  assert.equal(olivares.schedule, 'Mañana');
+  assert.equal(casa.name, 'Casa Ficticia');
+});
+
+test('no extrae productos ni datos de clientes', () => {
+  const out = JSON.stringify(parsed);
+  for (const secret of ['PRIVADO', '00000000T', '600999999', 'PRODUCTO', '4294967295']) assert.ok(!out.includes(secret), secret);
+});
+
+test('teléfonos y pueblos', () => {
+  assert.deepEqual(parsePhones('953000003/670000003'), ['953000003', '670000003']);
+  assert.deepEqual(parsePhones('+34 600 00 00 04'), ['600000004']);
+  assert.equal(resolveTown('23400', 'UBEDA', cp).town, 'Úbeda');
+  assert.equal(resolveTown('23400', 'ALDEA RARA', cp).review, true);
+});
+
+test('dos tiendas distintas no se unen aunque compartan pueblo o centralita', () => {
+  const a = { cp: '41800', name: 'Electro Uno', address: 'Calle Alfa, 1', phones: ['955000001'] };
+  assert.equal(sameStore(a, { ...a, name: 'Muebles Dos', address: 'Calle Beta, 9' }), false);
+  assert.equal(sameStore(a, { ...a, phones: ['955000002'], address: 'Calle Beta, 9' }), false);
+  assert.equal(sameStore(a, { ...a, cp: '41804' }), false);
+});
+
+test('recuerda ubicación, foto, notas y teléfono corregido al reimportar', () => {
+  const stores = [];
+  const first = createRoute(stores, parsed.stores);
+  assert.equal(first.route.stops.length, 5);
+  assert.equal(first.route.mode, 'towns');
+  Object.assign(stores[0], { location: { lat: 37.1, lng: -6.1 }, photo: 'data:image/jpeg;base64,AA', notes: 'Puerta azul', phones: ['699000000'], locked: ['phones', 'name'], name: 'Mi alias' });
+  const second = createRoute(stores, parsed.stores);
+  assert.equal(stores.length, 5);
+  assert.equal(second.route.stops[0].storeId, stores[0].id);
+  assert.equal(stores[0].location.lat, 37.1);
+  assert.equal(stores[0].notes, 'Puerta azul');
+  assert.equal(stores[0].name, 'Mi alias');
+  assert.deepEqual(stores[0].phones, ['699000000']);
+  assert.equal(second.route.stops[1].schedule, 'Mañana');
+  // El horario es del día: si mañana no viene, no se arrastra.
+  const third = createRoute(stores, parsed.stores.map((s) => ({ ...s, schedule: '' })));
+  assert.equal(third.route.stops[1].schedule, '');
+});
+
+test('una tienda nueva del PDF se añade sin pisar las conocidas', () => {
+  const stores = [];
+  createRoute(stores, parsed.stores);
+  const r = mergeStore(stores, { ...parsed.stores[0], name: 'Otra Cosa', address: 'Calle Nueva, 2', phones: ['955111111'] });
+  assert.equal(r.isNew, true);
+  assert.equal(stores.length, 6);
+});
+
+test('WhatsApp: móviles sí, fijos no, y se puede corregir', () => {
+  assert.equal(whatsappNumber({ phones: ['955000001'], whatsapp: null }), null);
+  assert.equal(whatsappNumber({ phones: ['959000003', '670000003'], whatsapp: null }), '670000003');
+  assert.equal(whatsappNumber({ phones: ['670000003'], whatsapp: false }), null);
+  assert.equal(whatsappNumber({ phones: ['955000001'], whatsapp: '955000001' }), '955000001');
+  assert.equal(intlPhone('670 000 003'), '34670000003');
+});
+
+const s = (town, address, extra = {}) => ({ id: address, name: address, town, address, cp: '41800', province: 'Sevilla', ...extra });
+const list = [s('Olivares', 'A'), s('Olivares', 'B'), s('Hinojos', 'C'), s('Olivares', 'D')];
+
+test('modo pueblos une solo tiendas consecutivas y respeta el orden', () => {
+  assert.deepEqual(mapPoints(list, 'towns').map((p) => p.q.split(',')[0]), ['Olivares', 'Hinojos', 'Olivares']);
+  assert.equal(mapPoints(list, 'addresses').length, 4);
+  assert.deepEqual(mapPoints(list, 'auto').map((p) => p.q.split(',')[0]), ['A', 'B', 'Hinojos', 'D']);
+});
+
+test('tramos de 9 (o 4), encadenados, con regreso opcional', () => {
+  const many = Array.from({ length: 20 }, (_, i) => s(`Pueblo ${i}`, `Calle ${i}`));
+  const start = { lat: 37.3, lng: -5.9 };
+  const legs = routeLegs({ stores: many, mode: 'towns', start, returnToStart: false, compat: false });
+  assert.deepEqual(legs.map((l) => l.stops.length), [9, 9, 2]);
+  assert.equal(legs[1].origin, legs[0].stops.at(-1));
+  const url = new URL(legs[0].url);
+  assert.equal(url.searchParams.get('origin'), '37.300000,-5.900000');
+  assert.equal(url.searchParams.get('waypoints').split('|').length, 8);
+  assert.equal(url.searchParams.get('destination'), 'Pueblo 8, Sevilla, España');
+  assert.ok(legs.every((l) => l.url.length < 2048));
+  const compat = routeLegs({ stores: many, mode: 'towns', start, returnToStart: true, compat: true });
+  assert.ok(compat.every((l) => l.stops.length <= 4));
+  assert.equal(compat.at(-1).stops.at(-1), '37.300000,-5.900000');
+  assert.equal(compat.flatMap((l) => l.stops).length, 21);
+  assert.ok(!routeLegs({ stores: many, mode: 'towns', start: null, returnToStart: true }).at(0).url.includes('origin='));
+});
+
+test('la ubicación guardada manda en direcciones y los textos para compartir', () => {
+  const stores = [s('Olivares', 'A', { location: { lat: 37.5, lng: -6.2 } })];
+  assert.equal(mapPoints(stores, 'addresses')[0].q, '37.500000,-6.200000');
+  const route = { createdAt: '2026-12-24T10:00:00Z', stops: [{ storeId: 'A', schedule: 'Mañana' }] };
+  assert.match(listMessage(route, stores), /1\. Olivares – A \(Mañana\)/);
+  const legs = routeLegs({ stores, mode: 'towns' });
+  assert.ok(linkMessage(route, legs).includes(legs[0].url));
+});
+
+test('coordenadas y enlaces de Google Maps', () => {
+  assert.deepEqual(parseLocation('37.2830, -5.9300'), { lat: 37.283, lng: -5.93 });
+  assert.deepEqual(parseLocation('https://www.google.com/maps/place/X/@37.1,-5.1,17z/data=!3d37.2835!4d-5.9312'), { lat: 37.2835, lng: -5.9312 });
+  assert.deepEqual(parseLocation('https://maps.google.com/?q=37.5%2C-6.5'), { lat: 37.5, lng: -6.5 });
+  assert.deepEqual(parseLocation('https://www.google.com/maps/@37.4,-6.4,15z'), { lat: 37.4, lng: -6.4 });
+  assert.match(parseLocation('https://maps.app.goo.gl/abc').error, /cortos/);
+  assert.ok(parseLocation('calle tal 5').error);
+});
+
+test('orden propuesto: recorre en línea, con y sin regreso, también con muchas paradas', () => {
+  for (const n of [5, 16]) {
+    const pos = [0, ...Array.from({ length: n }, (_, i) => ((i * 7) % n) + 1)];
+    const matrix = pos.map((a) => pos.map((b) => Math.abs(a - b) * 60));
+    const order = solveOrder(matrix, false);
+    assert.equal(new Set(order).size, n);
+    assert.deepEqual(order.map((i) => pos[i + 1]), Array.from({ length: n }, (_, i) => i + 1));
+    assert.equal(new Set(solveOrder(matrix, true)).size, n);
+  }
+});
+
+test('el geocodificador solo acepta el mismo código postal o pueblo y no envía nombres', async () => {
+  const urls = [];
+  const reply = (body) => async (u) => (urls.push(u), { ok: true, json: async () => body });
+  const store = { name: 'Secreto SL', phones: ['600000000'], address: 'Molinos, 18', cp: '13600', town: 'Alcázar de San Juan' };
+  const far = { id: '1', type: 'portal', address: 'CALLE MOLINOS 18', postalCode: '30000', muni: 'Murcia', lat: 1, lng: 1 };
+  assert.equal(await geocodeAddress(store, reply([far])), null);
+  const near = { ...far, postalCode: '13600', muni: 'Alcázar de San Juan', lat: 37.2, lng: -6.3 };
+  assert.deepEqual(await geocodeAddress(store, reply([far, near])), { lat: 37.2, lng: -6.3, approx: false });
+  assert.ok(urls.every((u) => !/Secreto|600000000/.test(decodeURIComponent(u))));
+  assert.deepEqual(geomPoint('MULTILINESTRING((-5.1 37.1,-5.2 37.2))'), { lat: 37.2, lng: -5.2 });
+});
+
+test('copia de seguridad: ida y vuelta, y rechazo de archivos ajenos', () => {
+  const stores = [];
+  const { route } = createRoute(stores, parsed.stores);
+  const back = readBackup(JSON.stringify(makeBackup({ stores, routes: [route], settings: { compat: true } })));
+  assert.equal(back.stores.length, 5);
+  assert.equal(back.settings.compat, true);
+  assert.throws(() => readBackup('{"a":1}'));
+  assert.throws(() => readBackup('hola'));
+});
